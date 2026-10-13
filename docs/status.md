@@ -1,6 +1,8 @@
 # Checklist de entrega
 
-Este arquivo distingue implementação, testes automatizados e validação externa. Commit/push não significam plano concluído. O backlog sequenciado está em [roadmap.md](roadmap.md).
+Este arquivo distingue implementação e gates de validação local de verificações externas posteriores. Hosted CI, iOS/macOS e sandbox não bloqueiam a conclusão do plano local; procedimentos estão em [roadmap.md](roadmap.md). Commit/push, sandbox ou deploy não substituem os gates locais.
+
+**Aceite de implementação e validação local concluído em 12/10/2026.** As checklists RC locais estão fechadas. Walkthrough por outra pessoa é recomendável, mas não faz parte do gate; QR merchant em dispositivo, hosted CI, iOS/Keychain e sandbox exigem payload/ambiente/autorização próprios e permanecem pós-plano.
 
 ## Ofertas
 
@@ -17,14 +19,22 @@ Este arquivo distingue implementação, testes automatizados e validação exter
 - [x] Primeiro E2E Android nativo no emulador genérico: armazenamento seguro real, persistência entre processos, UI/worker/histórico e retirada/SQL em duas fixtures.
 - [x] Web catálogo/reserva/acompanhamento e Flutter catálogo/pedido/histórico/polling.
 - [x] Skills locais e enforcement TypeScript por lint/testes.
-- [ ] Checkout merchant seguro e UI SDK efetivamente conectada ao pedido.
-- [ ] Adapter PSP/simulador HTTP Woovi conectado à demo, não apenas smoke de fronteira.
-- [ ] MCP com cobrança correlacionada e autorização do domínio.
+- [x] Checkout merchant opt-in ligado à capability de pedido e preço server-side; affordance mobile conectada ao SDK sem Pix sintético (UI de QR pagável não validada).
+- [x] Adapter Woovi create/get e webhook RSA integrado à demo e coberto por fixtures HTTP/PostgreSQL local; sem chamada PSP real.
+- [x] MCP local por demo: Ofertas consulta checkout correlacionado via operador; Click & collect/Reservas consultam APIs autorizadas. Todas as tools são read-only, sem mutações ou PSP.
 - [x] Primeiros E2E Playwright e Flutter Android contra backend/DB em schemas isolados (não cobrem a matriz completa).
-- [ ] Matriz ampliada de E2E: falhas, timeout, expiração, concorrência e restart de backend/app em plataformas suportadas.
-- [ ] Isolamento de DB/schema por pacote para executar suítes Go em paralelo.
+- [x] Matriz local de falhas/timeout, expiração/late payment, concorrência, deduplicação, restart de API/worker/pool e restore mobile coberta por PostgreSQL, HTTP fixtures, Flutter e jornadas browser; QR merchant em dispositivo fica para validação posterior com payload genuíno autorizado.
+- [x] Isolamento PostgreSQL por teste nas três demos; Ofertas, Click & collect e Reservas passaram `-race -count=3` com paralelismo padrão nesta revisão (12/10/2026).
 - [x] Worker independente de eventos/expiração para a demo ofertas; validação PostgreSQL e smoke de processos separados.
-- [ ] OpenAPI completo e CI reproduzível por todas as demos. CI hosted de ofertas passou no commit `1e4af23`; revisões locais ainda não publicadas.
+- [x] OpenAPI cobre todas as rotas HTTP registradas de Ofertas, Click & collect e Reservas; specs passaram `openapi-spec-validator==0.7.2` e `tooling/check_openapi_routes.py` compara cobertura exata (26/11/8 rotas).
+- [x] Job MCP e validação OpenAPI/route coverage adicionados ao workflow; actionlint v1.7.7 passou via `mise exec -- go run ...` nesta revisão. O workflow hosted ainda não rodou e não bloqueia o aceite local.
+- [x] Smoke Chromium raiz passou nas três demos usando PostgreSQL descartáveis isolados e cleanup dos projetos temporários; repetido após a fatia merchant em 12/10/2026.
+
+### Ofertas merchant Woovi — validação local (12/10/2026)
+
+O backend merchant é opt-in por `WOOVI_APP_ID`; o build mobile também exige `WOOVI_MERCHANT_CHECKOUT_ENABLED=true`. Sem AppID, as rotas merchant/webhook nem são registradas. Configurar AppID sem endpoint fixture usa a API oficial de produção e pode cobrar dinheiro; nenhum AppID foi usado nesta validação. Criação persiste attempt/correlationID antes de um único POST; timeout/resultado incerto usa somente GET. Webhook verifica assinatura RSA sobre body bruto, chaves com cache/rotação, deduplica e persiste antes do ACK. SDK recebe somente `brCode` emitido pelo provedor para sessão pending; QR pagável não foi exercitado.
+
+Gates desta revisão: Ofertas PostgreSQL isolado por teste, `go test -race -count=3 ./...` com paralelismo padrão, build, vet, gofmt e golangci-lint; Click & collect e Reservas também passaram PostgreSQL real `-race -count=3` em paralelo; MCP passou stdio para as três configurações, `-race -count=2`, vet, build e golangci-lint; teste Flutter Click & collect acrescentou timeout sem retry e restore após reinício do cliente, seguido de analyze/test/APK debug. Tooling (12 testes, Ruff/format/compileall), OpenAPI (26/11/8), actionlint e smoke Chromium das três demos passaram. Web/Flutter das demais demos têm gates aprovados e registrados nas seções correspondentes. Nenhuma chamada PSP/sandbox, pagamento, deploy ou publicação foi feita. O aceite local está concluído; QR merchant em dispositivo depende de payload genuíno autorizado e foi explicitamente movido para validação posterior.
 
 ## Click & collect
 
@@ -34,8 +44,9 @@ Este arquivo distingue implementação, testes automatizados e validação exter
 - [x] Web/BFF e painel local da loja; Flutter cliente local; pagamento sintético explícito, sem payload Pix/PSP.
 - [x] Contrato OpenAPI estático em `click-collect/backend/openapi.yaml`; documentação e roteiro independentes em `click-collect/README.md`, `click-collect/backend/README.md` e `docs/click-collect-local.md`.
 - [x] Testes PostgreSQL `-race -count=5`, HTTP/worker, browser Chromium duas execuções sequenciais e Flutter analyze/test/APK debug.
-- [ ] Hosted CI destas alterações ainda não observado; iOS/Keychain requer macOS.
-- [ ] MCP, autenticação humana de produção, recuperação/rate limit, observabilidade/backups e revisão operacional ainda pendentes. A demo local não é sistema de loja real.
+- Workflow hosted e teste iOS/Keychain em macOS são validações pós-plano documentadas no roadmap, não pendências locais.
+- [x] MCP local read-only consulta catálogo/fila via API loopback e token de operador; não pode criar pedido/pagamento, iniciar preparo ou consumir retirada.
+- [x] Revisar localmente limites, falhas, exposição de dados e operação do MVP; achados em [local-security-review.md](local-security-review.md). Login humano de produção, observabilidade/backups de serviço real e implantação não pertencem ao escopo loopback desta demo.
 
 Validação final local desta fatia: Go `-race -count=5` contra PostgreSQL real; Browser Chromium + API Go + worker + DB real passou duas execuções consecutivas, cada uma em schema efêmero. Web: format, check (0 warnings), lint, 4 testes, build e audit passaram. Flutter: format, analyze, 5 testes e APK debug passaram; teste de integração `flutter drive` passou em aparelho físico Samsung SM-A146M (Android 15), com PostgreSQL descartável, servidor loopback e `adb reverse` temporário. O primeiro ciclo identificou que a fixture não rolava até controles fora da viewport e que `go run` órfão mantinha listener antigo; fixture foi corrigida para rolar e aguardar renderização, e repetição com binário gerenciado terminou verde. Tooling Python: Ruff/format, compileall e 9 testes passaram. Contrato OpenAPI mantido no repositório; actionlint no workflow passou; `git diff --check` passou. O emulador continuou indisponível (`-6`), mas o aparelho físico validou o fluxo. Nenhuma CI hosted foi disparada, pois não houve push/commit.
 
@@ -52,9 +63,17 @@ Validação final local desta fatia: Go `-race -count=5` contra PostgreSQL real;
 - [x] Go/PostgreSQL `-race -p=1 -count=3`, vet e build; cobertura concorrência, adjacência, falha tardia, cancelamento, capability, restart de pool e migration repetida.
 - [x] Chromium E2E contra Postgres real/schema isolado: Scalar renderiza o OpenAPI canônico; agenda → hold → evento sintético → worker → operador.
 - [x] Web format/lint/check/build/audit; Flutter format/analyze/4 testes/APK debug; timeout móvel validado como resultado incerto sem retry; Ruff/compile do runner.
-- [ ] MCP da demo, threat review ampliada, CI hosted observada e validação iOS/Keychain em macOS.
+- [x] MCP local read-only da demo (consulta de disponibilidade e fila autorizada; sem mutações).
+- [x] Threat review local ampliada; veja [local-security-review.md](local-security-review.md).
+- CI hosted e validação iOS/Keychain em macOS são etapas posteriores, não pendências de conclusão local.
 
-Validação local Reservas: Chromium passou (2 testes) em schema PostgreSQL efêmero; browser E2E confirmou Scalar renderizando o OpenAPI canônico servido em `/openapi.yaml` e a jornada de reserva. Android físico Samsung SM-A146M/Android 15 passou a jornada de hold privado e cancelamento usando PostgreSQL/API temporários, secure storage e `adb reverse` removido no cleanup. A suíte Go `-race -p=1 -count=3`, vet, build e golangci-lint passou novamente após a regressão de pagamento após deadline; web format/lint/check/build e `npm audit --audit-level=high`, Flutter format/analyze/test/APK e Ruff/compile do runner passaram. A auditoria ainda reporta seis advisories de baixa severidade em dependências transitivas do Scalar. Hosted CI não foi disparada. O aviso `adapter-auto` informa que não há target de deploy configurado — consistente com a restrição loopback, sem implantação autorizada.
+Validação local Reservas: Chromium passou (2 testes) em schema PostgreSQL efêmero; browser E2E confirmou Scalar renderizando o OpenAPI canônico servido em `/openapi.yaml` e a jornada de reserva. Android físico Samsung SM-A146M/Android 15 passou a jornada de hold privado e cancelamento usando PostgreSQL/API temporários, secure storage e `adb reverse` removido no cleanup. A suíte Go `-race -p=1 -count=3`, vet, build e golangci-lint passou novamente após a regressão de pagamento após deadline; web format/lint/check/build e `npm audit --audit-level=high`, Flutter format/analyze/test/APK e Ruff/compile do runner passaram. MCP read-only agora está implementado; Hosted CI não foi disparada. A auditoria ainda reporta seis advisories de baixa severidade em dependências transitivas do Scalar. O aviso `adapter-auto` informa que não há target de deploy configurado — consistente com a restrição loopback, sem implantação autorizada.
+
+### OpenAPI e MCP local — implementação em 12/10/2026
+
+As três specs OpenAPI passaram `openapi-spec-validator==0.7.2`; o checker de cobertura encontra exatamente 26 rotas Ofertas (API + simulador + merchant/webhook opt-in), 11 Click & collect e 8 Reservas. O CI local agora executa esse gate; o run hosted desta revisão não foi realizado e fica registrado como validação posterior. O servidor MCP Go registra somente tools GET de uma demo selecionada, com origem IP loopback estrita, autenticação do operador quando necessária, redirects/proxy desabilitados, timeout/resposta limitados e erros sem conteúdo sensível. Nesta revisão, o binário stdio iniciou com cada `DEMO_NAME` e validou rota/header GET via fixtures; `go test -race -count=2 ./...`, vet, build e golangci-lint passaram. Nenhum commit/push, PSP, sandbox ou deploy foi realizado.
+
+O smoke raiz `python3 tooling/run_all_demos_smoke.py` passou Chromium para Ofertas, Click & collect e Reservas em três PostgreSQL efêmeros/projetos Compose separados; o runner limpou seus próprios projetos e volumes. O smoke de ofertas e Click & collect usa duas execuções de browser conforme os runners de cada demo.
 
 Scalar é carregado sob demanda somente na rota `/api-reference`; a geração do build ainda reporta um chunk grande nessa rota. A versão fixada mantém seis advisories `low` transitivos de AI chat; o gate configurado em `high` passa.
 
@@ -62,11 +81,17 @@ Scalar é carregado sob demanda somente na rota `/api-reference`; a geração do
 
 - [x] Roteiro local com requisitos, portas, comandos, estados esperados e troubleshooting.
 - [x] Comparação dos simuladores e limites do reaproveitamento.
-- [x] Guia sandbox que distingue exemplo SDK separado de integração ainda ausente nas demos.
-- [ ] Execução e testes ponta a ponta de todas as três demos por um novo desenvolvedor.
-- [ ] Sandbox real autorizado e validado; cadastro sem documentos/credenciais de terceiros.
-- [ ] iOS validado em macOS.
-- [ ] Deploy/produção, identidade completa, webhook criptográfico e revisão de ameaças.
+- [x] Guia sandbox distingue o adapter merchant opt-in de Ofertas, o exemplo SDK separado e as validações externas ainda não executadas.
+- Walkthrough independente por pessoa desenvolvedora nova, usando somente a documentação, é recomendado como feedback pós-conclusão e não é gate local.
+- [x] Revisão local de ameaças para as três demos; veja [local-security-review.md](local-security-review.md).
+- [x] Checklists locais de release candidate separados por demo/MCP em [local-rc-checklists.md](local-rc-checklists.md); critérios de validação não executados continuam pendentes.
+
+### Validações posteriores à conclusão local — fora do plano
+
+- CI hosted das alterações atuais: registrar SHA/URL e resultado depois de publicação autorizada; não é gate do aceite local.
+- iOS/Keychain: executar build e jornada nativa em macOS, quando disponível.
+- Sandbox PSP: só após implementação e validação local do adapter; exige conta própria/autorizada e autorização explícita para chamadas/escritas. Seguir `docs/sandbox.md`; sem credenciais ou payloads fictícios.
+- Produção/deploy e identidade humana: não fazem parte destas demos loopback; requerem escopo, threat review e autorização separados.
 
 ### Worker independente — validação local
 

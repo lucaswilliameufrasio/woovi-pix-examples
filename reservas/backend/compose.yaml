@@ -4,11 +4,11 @@ services:
     environment:
       POSTGRES_USER: reservations
       POSTGRES_PASSWORD: ${RESERVAS_DB_PASSWORD:?Set RESERVAS_DB_PASSWORD to a generated local-only value}
-      POSTGRES_DB: reservations
+      POSTGRES_DB: ${RESERVAS_DB_NAME:-reservations}
     ports:
       - "127.0.0.1:${RESERVAS_DB_PORT:-55443}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U reservations -d reservations"]
+      test: ["CMD-SHELL", "pg_isready -U reservations -d ${RESERVAS_DB_NAME:-reservations}"]
       interval: 2s
       timeout: 2s
       retries: 30

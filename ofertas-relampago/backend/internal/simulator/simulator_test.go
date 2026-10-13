@@ -9,21 +9,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/httpapi"
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/store"
+	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/testdb"
 )
 
 func TestLocalPaymentSimulatorEndToEnd(t *testing.T) {
 	t.Setenv("DEMO_MODE", "true")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
-	}
+	dbURL := testdb.URL(t)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -273,14 +270,14 @@ func TestDevelopmentScenarioRoutesRequireDemoMode(t *testing.T) {
 
 func TestRetryChargeCannotUseAnotherOrderReference(t *testing.T) {
 	t.Setenv("DEMO_MODE", "true")
-	st, err := store.Open(context.Background(), os.Getenv("TEST_DATABASE_URL"))
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
-	}
+	st, err := store.Open(context.Background(), testdb.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	lookup := func(id string) (int64, error) {
 		order, err := st.GetOrder(context.Background(), id)
 		return order.Amount, err
@@ -350,10 +347,7 @@ func TestSimulatorUsesHouseErrorEnvelopeForMalformedAndLargeBodies(t *testing.T)
 
 func TestPayEndpointDoesNotClaimOperationalSuccessForLatePayment(t *testing.T) {
 	t.Setenv("DEMO_MODE", "true")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
-	}
+	dbURL := testdb.URL(t)
 	ctx := context.Background()
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {

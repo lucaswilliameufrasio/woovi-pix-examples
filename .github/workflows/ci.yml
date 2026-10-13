@@ -41,7 +41,7 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Test with PostgreSQL and race detector
         working-directory: click-collect/backend
-        run: mise exec -- go test -race -p=1 -count=3 ./...
+        run: mise exec -- go test -race -count=3 ./...
       - name: Build and vet
         working-directory: click-collect/backend
         run: |
@@ -228,7 +228,7 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Test with PostgreSQL and race detector
         working-directory: ofertas-relampago/backend
-        run: mise exec -- go test -race -p=1 -count=3 ./...
+        run: mise exec -- go test -race -count=3 ./...
       - name: Build and vet
         working-directory: ofertas-relampago/backend
         run: |
@@ -300,6 +300,14 @@ jobs:
           uvx ruff@0.14.10 format --check tooling
           python3 -m unittest discover -s tooling -p 'test_*.py'
           python3 -m compileall -q tooling
+      - name: Validate OpenAPI and route coverage
+        run: |
+          uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator \
+            ofertas-relampago/backend/openapi.yaml \
+            click-collect/backend/openapi.yaml \
+            reservas/backend/openapi.yaml
+          uv run --no-project --with openapi-spec-validator==0.7.2 \
+            python3 tooling/check_openapi_routes.py
 
   mobile:
     name: Flutter analyze, tests, and Android build
@@ -372,7 +380,7 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: PostgreSQL integration, concurrency, and race tests
         working-directory: reservas/backend
-        run: mise exec -- go test -race -p=1 -count=3 ./...
+        run: mise exec -- go test -race -count=3 ./...
       - name: Build, vet, and lint
         working-directory: reservas/backend
         run: |
@@ -455,3 +463,24 @@ jobs:
         run: mise exec -- npx --no-install playwright install --with-deps chromium
       - name: Run isolated browser journey
         run: python3 tooling/run_reservations_smoke.py
+
+  demo-mcp:
+    name: Read-only local demo MCP server
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v5
+      - name: Check Go formatting and module integrity
+        working-directory: demo-mcp
+        run: |
+          test -z "$(gofmt -l .)"
+          mise exec -- go mod verify
+      - name: MCP protocol, security, and stdio tests
+        working-directory: demo-mcp
+        run: mise exec -- go test -race -count=2 ./...
+      - name: Build, vet, and lint
+        working-directory: demo-mcp
+        run: |
+          mise exec -- go build ./...
+          mise exec -- go vet ./...
+          mise exec -- go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run

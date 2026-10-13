@@ -1,12 +1,12 @@
 # Ofertas-relâmpago — backend local
 
-Veja o [roteiro completo local](../../docs/local.md), o [contrato HTTP](../../docs/offers-contract.md) e os [limites sandbox](../../docs/sandbox.md). Para validar o fluxo em schemas isolados sem reset, execute `python3 tooling/run_offers_smoke.py` da raiz após subir o PostgreSQL.
+Veja o [roteiro completo local](../../docs/local.md), o [contrato HTTP](../../docs/offers-contract.md), a [especificação OpenAPI](openapi.yaml), o [MCP local somente leitura](../../demo-mcp/README.md) e os [limites sandbox](../../docs/sandbox.md). Para validar o fluxo em schemas isolados sem reset, execute `python3 tooling/run_offers_smoke.py` da raiz após subir o PostgreSQL.
 
-O operador também pode emitir uma sessão local de checkout sem QR em `POST /v1/operator/orders/{order_id}/checkout`, com `Idempotency-Key` e sem corpo. Sua credencial curta permite somente `GET /v1/checkout-sessions/{checkout_id}`; não é checkout Pix SDK completo. Detalhes, estados e limites no contrato.
+O operador também pode emitir uma sessão local de checkout sem QR em `POST /v1/operator/orders/{order_id}/checkout`, com `Idempotency-Key` e sem corpo, e consultar seu status correlacionado em `GET /v1/operator/orders/{order_id}/checkout`. A credencial curta de cliente permite somente `GET /v1/checkout-sessions/{checkout_id}`; não é checkout Pix SDK completo. Detalhes, estados e limites no contrato.
 
 Novas reservas em `POST /v1/orders` recebem capability de pedido uma única vez (`order_access_token`, `order_token_expires_at`), hash persistido atomicamente com a reserva e TTL de vinte minutos. Esse Bearer consulta `/v1/customer/orders/{order_id}` e emite `/checkout`, sem ser operador. BFF web guarda capability em cookie HttpOnly. Não a imprima/coloque em URL/histórico; GET público legado não reemite token. Isso é posse local da reserva, não login de produção.
 
-Demo educativa de checkout para uma oferta de estoque limitado. O banco e o simulador são locais; não há credencial nem chamada para Woovi. Não use para cobrar dinheiro real.
+Demo educativa de checkout para uma oferta de estoque limitado. Por padrão, o banco e o simulador são locais e não há credencial nem chamada para Woovi. Um adapter merchant opcional existe atrás de configuração server-side (`WOOVI_APP_ID`); habilitá-lo pode criar cobranças reais na conta configurada. Não defina essa variável nem habilite o checkout sem autorização separada para cada teste de pagamento.
 
 ## Requisitos
 
@@ -38,7 +38,7 @@ mise exec -- go run ./cmd/offers-worker
 ```
 
 A API fica em `http://127.0.0.1:8080`; simulador em `http://127.0.0.1:8081`. Ajuste `API_ADDR`/`SIMULATOR_ADDR` se essas portas estiverem ocupadas. Use `:0` para obter portas efêmeras (os endereços escolhidos aparecem nos logs e o próprio processo configura o endereço interno da API para o simulador). A oferta seed `demo-offer` tem uma unidade. O modo demo habilita rotas `/dev`; não as habilite em deployments reais. API, simulador e worker são processos independentes; todos usam o mesmo banco local e permanecem isolados do restante do monorepo. O Dockerfile inclui `/offers` e `/offers-worker`, com a API como entrypoint padrão; para o worker, substitua o entrypoint por `/offers-worker`.
-A API e o simulador exigem `DEMO_MODE=true` e só aceitam bind em IP loopback (`127.0.0.1` ou `::1`); esta versão não suporta deployment nem chamadas PSP reais.
+A API e o simulador exigem `DEMO_MODE=true` e só aceitam bind em IP loopback (`127.0.0.1` ou `::1`); não suportam deployment. Sem `WOOVI_APP_ID`, as rotas merchant ficam desabilitadas e nenhuma chamada PSP é feita. Quando configurado, `WOOVI_API_BASE_URL` aceita somente host HTTPS oficial ou HTTP loopback para fixtures; sem override, o cliente usa a API oficial de produção. **Isso pode movimentar dinheiro**: mantenha a configuração ausente durante desenvolvimento e testes locais. Não registre AppID no mobile, browser, documentação ou logs.
 
 ## Fluxo HTTP
 
@@ -77,23 +77,23 @@ Para simular timeout incerto após a cobrança ser criada, use `POST /v1/dev/sce
 Com PostgreSQL real disponível:
 
 ```sh
-TEST_DATABASE_URL="$DATABASE_URL" go test -p=1 -count=3 -race ./...
+TEST_DATABASE_URL="$DATABASE_URL" mise exec -- go test -race -count=3 ./...
 go build ./...
 go build ./cmd/offers-worker
 gofmt -l .
 golangci-lint run ./...
 ```
 
-Testes de integração criam IDs únicos e limpam somente seus registros. O teste concorrente libera 24 clientes juntos contra a última unidade e verifica um pedido vencedor no PostgreSQL. Também testa expiração, corrida entre expiração e pagamento, worker e deduplicação HTTP/evento.
+Cada teste de integração exige `TEST_DATABASE_URL` loopback e cria seu próprio schema descartável, removido ao final; filas de eventos e migrações não são compartilhadas entre testes. Isso permite o paralelismo padrão entre pacotes. O teste concorrente libera 24 clientes juntos contra a última unidade e verifica um pedido vencedor no PostgreSQL. Também testa expiração, corrida entre expiração e pagamento, recuperação de lease em um Store reaberto e deduplicação HTTP/evento.
 
-Use `-p=1` enquanto os pacotes de teste compartilham o mesmo banco: workers consultam a fila global e, com pacotes simultâneos, podem consumir eventos de outra fixture. Isso serializa pacotes, não os clientes/workers concorrentes exercitados dentro dos testes. `TEST_DATABASE_URL` deve estar definido; sem ele os testes PostgreSQL são ignorados. Isolar banco/schema por pacote continua pendente antes de habilitar execução paralela de suítes.
+O schema de cada teste fica isolado do banco principal e das demais suítes. Sem `TEST_DATABASE_URL`, os testes PostgreSQL são ignorados; não conte um skip como validação de integração.
 
 ## Limites desta fatia
 
-Autenticação de operador é um Bearer secret local, sem gestão de identidade/usuários. Assinatura/autenticidade de webhook PSP e integração com Woovi/SDK/MCP não estão implementadas. O simulador persiste cobranças sintéticas no banco local e não é um adapter PSP real. Não é uma integração de pagamentos pronta para produção. O simulador inclui cenários básicos para timeout/rate limit/atraso e timeout pós-criação reconciliável localmente por referência.
+Autenticação de operador é um Bearer secret local, sem gestão de identidade/usuários. O adapter merchant e a verificação de webhook são opcionais e permanecem loopback-only, sem identidade humana de produção nem exposição pública para callbacks. O servidor MCP local oferece apenas consultas e não cria cobrança nem substitui autorização merchant. O simulador persiste cobranças sintéticas no banco local e nunca é um adapter PSP. Esta demo não é uma integração de pagamentos pronta para produção. O simulador inclui cenários básicos para timeout/rate limit/atraso e timeout pós-criação reconciliável localmente por referência.
 
 ## Interfaces da demo
 
 A interface web fica em `../web` (SvelteKit) e o app em `../mobile` (Flutter/FVM). Ambos consultam este backend local. As telas públicas apenas listam ofertas e criam pedidos; não iniciam pagamento. Inicie API e banco seguindo este README antes de executar qualquer interface.
 
-O app mobile também referencia o package `woovi_pix_flutter` do checkout irmão `../woovi-pix-flutter-sdk`. A sessão local já associa pedido/valor e valida capability, mas checkout Pix não está habilitado: faltam payload legítimo e adapter PSP/`ChargeCreator`. Não usar o endpoint de sessão genérico do sample como substituto.
+O app mobile referencia o package `woovi_pix_flutter` do checkout irmão `../woovi-pix-flutter-sdk`. Por padrão, segue no simulador local sem Pix. O opt-in de UI `WOOVI_MERCHANT_CHECKOUT_ENABLED=true` só habilita o botão no build; a API também precisa ser iniciada separadamente com `WOOVI_APP_ID` no backend. Essa combinação pode criar cobrança real no host padrão, então requer autorização própria. O adapter persiste tentativa/correlationID antes de um único POST e, em timeout, reconcilia apenas com GET; webhook RSA é verificado sobre o body raw e eventos são deduplicados antes do ACK. A credencial de pedido continua sendo capability local, não identidade de cliente de produção. Nunca use AppID no Flutter, nunca invente `pix_copy_paste`, e não configure pagamentos durante smoke/testes locais. Consulte `docs/offers-contract.md` e `docs/sandbox.md` para limites e decisões pendentes.

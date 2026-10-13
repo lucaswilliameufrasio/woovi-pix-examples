@@ -108,6 +108,13 @@ func (s *Store) issueLocalCheckout(ctx context.Context, orderID, key, orderToken
 			return LocalCheckoutGrant{}, false, err
 		}
 	}
+	var merchantAttemptExists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM merchant_charge_attempts WHERE order_id=$1)`, orderID).Scan(&merchantAttemptExists); err != nil {
+		return LocalCheckoutGrant{}, false, err
+	}
+	if merchantAttemptExists {
+		return LocalCheckoutGrant{}, false, ErrCheckoutNotEligible
+	}
 	if order.State == "payment_exception" {
 		return LocalCheckoutGrant{}, false, ErrCheckoutPaymentException
 	}
@@ -205,6 +212,41 @@ func (s *Store) GetLocalCheckout(ctx context.Context, checkoutID, token string) 
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return LocalCheckout{}, err
+	}
+	return checkout, nil
+}
+
+// GetOperatorLocalCheckout returns the local, non-PSP checkout state for an
+// order. Authorization belongs to the HTTP operator boundary; no customer
+// capability or checkout grant is returned here.
+func (s *Store) GetOperatorLocalCheckout(ctx context.Context, orderID string) (LocalCheckout, error) {
+	var checkout LocalCheckout
+	var chargeAmount int64
+	var now time.Time
+	err := s.pool.QueryRow(ctx, `SELECT c.checkout_id,c.order_id,p.charge_id,o.amount_cents,p.amount_cents,o.state,p.status,o.expires_at,clock_timestamp()
+		FROM local_checkout_sessions c
+		JOIN orders o ON o.id=c.order_id
+		JOIN simulated_charges p ON p.order_id=c.order_id
+		WHERE c.order_id=$1`, orderID).
+		Scan(&checkout.ID, &checkout.OrderID, &checkout.ChargeID, &checkout.AmountCents, &chargeAmount, &checkout.OrderState, &checkout.ChargeStatus, &checkout.ExpiresAt, &now)
+	if err != nil {
+		return LocalCheckout{}, err
+	}
+	if chargeAmount != checkout.AmountCents {
+		return LocalCheckout{}, ErrChargeConflict
+	}
+	switch checkout.OrderState {
+	case "payment_exception":
+		checkout.Status = "payment_exception"
+	case "paid":
+		checkout.Status = "paid"
+	case "expired":
+		checkout.Status = "expired"
+	default:
+		checkout.Status = "pending"
+		if !checkout.ExpiresAt.After(now) {
+			checkout.Status = "expired"
+		}
 	}
 	return checkout, nil
 }

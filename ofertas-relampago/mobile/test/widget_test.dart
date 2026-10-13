@@ -54,6 +54,116 @@ void main() {
     expect(PixCheckoutView, isA<Type>());
   });
 
+  testWidgets(
+    'merchant UI accepts an expired provider session without Pix data',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      var checkoutPosts = 0;
+      var statusReads = 0;
+      final orderToken = 'a' * 64;
+      final checkoutToken = 'b' * 64;
+      final expiresAt = DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 2))
+          .toIso8601String();
+      final api = OffersApi(
+        baseUrl: 'http://127.0.0.1:8080',
+        merchantCheckoutEnabled: true,
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/offers') {
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'demo-offer',
+                  'title': 'Sacola teste',
+                  'price_cents': 2500,
+                  'available_units': 1,
+                  'reservation_ttl_seconds': 120,
+                },
+              ]),
+              200,
+            );
+          }
+          if (request.method == 'POST' && request.url.path == '/v1/orders') {
+            return http.Response(
+              jsonEncode({
+                'id': 'order-merchant',
+                'amount_cents': 2500,
+                'state': 'pending_payment',
+                'order_access_token': orderToken,
+                'order_token_expires_at': expiresAt,
+              }),
+              201,
+            );
+          }
+          if (request.url.path == '/v1/customer/orders/order-merchant') {
+            expect(request.headers['authorization'], 'Bearer $orderToken');
+            return http.Response(
+              jsonEncode({
+                'id': 'order-merchant',
+                'amount_cents': 2500,
+                'state': 'pending_payment',
+              }),
+              200,
+            );
+          }
+          if (request.method == 'POST' &&
+              request.url.path ==
+                  '/v1/customer/orders/order-merchant/pix-checkout') {
+            checkoutPosts++;
+            expect(request.body, isEmpty);
+            expect(request.headers['authorization'], 'Bearer $orderToken');
+            expect(
+              request.headers['idempotency-key'],
+              startsWith('offers-merchant-checkout-'),
+            );
+            return http.Response(
+              jsonEncode({
+                'checkout_id': 'merchant-checkout-expired',
+                'order_id': 'order-merchant',
+                'amount_cents': 2500,
+                'status': 'expired',
+                'charge_status': 'EXPIRED',
+                'expires_at': expiresAt,
+                'currency': 'BRL',
+                'access_token': checkoutToken,
+                'token_expires_at': expiresAt,
+              }),
+              201,
+            );
+          }
+          if (request.url.path ==
+              '/v1/checkout-sessions/merchant-checkout-expired') {
+            statusReads++;
+            expect(request.headers['authorization'], 'Bearer $checkoutToken');
+            return http.Response(
+              jsonEncode({'status': 'expired', 'expires_at': expiresAt}),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      await tester.pumpWidget(FlashOffersApp(api: api));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reservar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continuar para o Pix'));
+      await tester.pumpAndSettle();
+      expect(checkoutPosts, 1);
+      expect(
+        statusReads,
+        0,
+        reason: 'terminal sessions must not start polling',
+      );
+      expect(find.text('Atualizar checkout'), findsOneWidget);
+      expect(find.textContaining('QR'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      api.close();
+    },
+  );
+
   testWidgets('legacy history IDs cannot consult without secure capability', (
     tester,
   ) async {

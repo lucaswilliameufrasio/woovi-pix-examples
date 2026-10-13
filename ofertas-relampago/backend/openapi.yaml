@@ -1,0 +1,700 @@
+openapi: 3.1.0
+info:
+  title: Ofertas-relâmpago local API
+  version: 1.0.0
+  description: >-
+    API didática local. Por padrão, pagamento é sintético e não há chamada PSP.
+    Um adapter merchant opcional só registra suas rotas quando explicitamente
+    configurado no backend; não o habilite sem autorização para cobranças.
+    Mantenha todos os processos em loopback; este contrato não define identidade
+    de operador para produção.
+servers:
+  - url: http://127.0.0.1:8080
+    description: API local, loopback-only
+security: []
+tags:
+  - name: Catalog
+  - name: Customer orders
+  - name: Operator
+  - name: Local checkout
+  - name: Merchant Woovi
+  - name: Local simulator
+paths:
+  /v1/health:
+    get:
+      operationId: health
+      responses:
+        "200": { description: API is ready }
+  /v1/offers:
+    get:
+      tags: [Catalog]
+      operationId: listOffers
+      summary: List the bounded local demo catalog
+      responses:
+        "200":
+          description: Current catalog and availability
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Offer" }
+        "500": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/orders:
+    post:
+      tags: [Customer orders]
+      operationId: createOrder
+      summary: Reserve an offer at its authoritative backend price
+      description: >-
+        The order capability is returned only at creation. A timeout has an
+        uncertain outcome; do not repeat reservation blindly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [offer_id]
+              properties:
+                offer_id: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        "201":
+          description: Order and private capability created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatedOrder" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/orders/{order_id}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    get:
+      tags: [Customer orders]
+      operationId: getOrderAlias
+      summary: Get an order using its per-order capability
+      security: [{ orderCapability: [] }]
+      responses:
+        "200":
+          description: Authorized order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/customer/orders/{order_id}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    get:
+      tags: [Customer orders]
+      operationId: getCustomerOrder
+      summary: Get an order using its per-order capability
+      security: [{ orderCapability: [] }]
+      responses:
+        "200":
+          description: Authorized order without credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/customer/orders/{order_id}/checkout:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Local checkout]
+      operationId: issueCustomerLocalCheckout
+      summary: Start or replay a local non-PSP checkout session
+      description: No Pix payload is generated. The request body must be empty.
+      security: [{ orderCapability: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200": { $ref: "#/components/responses/LocalCheckoutGrant" }
+        "201": { $ref: "#/components/responses/LocalCheckoutGrant" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/Conflict" }
+  /v1/customer/orders/{order_id}/pix-checkout:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Merchant Woovi]
+      operationId: issueMerchantPixCheckout
+      summary: Create or reconcile an authorized merchant charge
+      description: >-
+        This route is disabled unless WOOVI_APP_ID is configured on the local
+        backend. The amount comes from the order. A reserved correlationID is
+        durably stored before one POST; uncertain outcomes are reconciled only
+        with GET and never cause an automatic second create. A 404 lookup is
+        not proof that another create is safe. The SDK receives provider-issued
+        brCode only for a valid pending charge. Do not run against Woovi without
+        a separately authorized account and payment test.
+      security: [{ orderCapability: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200": { $ref: "#/components/responses/MerchantCheckoutGrant" }
+        "201": { $ref: "#/components/responses/MerchantCheckoutGrant" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/webhooks/woovi:
+    post:
+      tags: [Merchant Woovi]
+      operationId: receiveWooviWebhook
+      summary: Verify and persist a Woovi webhook event
+      description: >-
+        Disabled unless the webhook verifier is configured. Verifies
+        x-webhook-signature over the exact raw request bytes using the official
+        public-key set. Persists and deduplicates verified events before
+        acknowledging them. This demo API remains loopback-only and is not an
+        externally reachable production webhook endpoint.
+      parameters:
+        - name: x-webhook-signature
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 8192 }
+      requestBody:
+        required: true
+        description: Raw provider JSON bytes; signature verification occurs before parsing.
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "202": { description: "Verified event persisted, deduplicated, or quarantined" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { description: Webhook body exceeds the local limit }
+        "500": { $ref: "#/components/responses/UnexpectedError" }
+        "502": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/checkout-sessions/{checkout_id}:
+    parameters:
+      - name: checkout_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Local checkout]
+      operationId: getLocalCheckout
+      summary: Read a local checkout using its short-lived session grant
+      security: [{ checkoutGrant: [] }]
+      responses:
+        "200":
+          description: Local simulation state or merchant charge status
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/LocalCheckout" }
+                  - { $ref: "#/components/schemas/MerchantCheckout" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/operator/orders:
+    get:
+      tags: [Operator]
+      operationId: listOperatorOrders
+      summary: List local orders for the operator
+      security: [{ operatorToken: [] }]
+      responses:
+        "200":
+          description: Local operator order list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Order" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/operator/orders/{order_id}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    get:
+      tags: [Operator]
+      operationId: getOperatorOrder
+      summary: Read an order for local operator diagnostics
+      security: [{ operatorToken: [] }]
+      responses:
+        "200":
+          description: Order without customer credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/operator/orders/{order_id}/checkout:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    get:
+      tags: [Local checkout]
+      operationId: getOperatorLocalCheckout
+      summary: Read the local checkout state correlated to an order
+      description: No Pix payload, session grant, or customer capability is returned.
+      security: [{ operatorToken: [] }]
+      responses:
+        "200":
+          description: Correlated local simulation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OperatorLocalCheckout" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Local checkout]
+      operationId: issueOperatorLocalCheckout
+      summary: Start or replay a local non-PSP checkout session
+      description: No Pix payload is generated. The request body must be empty.
+      security: [{ operatorToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200": { $ref: "#/components/responses/LocalCheckoutGrant" }
+        "201": { $ref: "#/components/responses/LocalCheckoutGrant" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/Conflict" }
+  /v1/operator/orders/{order_id}/paid:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Operator]
+      operationId: markOrderPaidLocally
+      summary: Mark a demo order paid through the local-only control
+      description: This is a demo operation, not a PSP callback or proof of payment.
+      security: [{ operatorToken: [] }]
+      responses:
+        "200":
+          description: Updated order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/operator/orders/{order_id}/pickup-token:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Operator]
+      operationId: issuePickupToken
+      summary: Rotate and issue a one-time local pickup credential
+      security: [{ operatorToken: [] }]
+      responses:
+        "201":
+          description: Pickup credential returned exactly once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pickup_token]
+                properties:
+                  pickup_token: { type: string, format: password }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/Conflict" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/operator/orders/{order_id}/pickup:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Operator]
+      operationId: redeemPickup
+      summary: Consume a valid pickup credential once
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pickup_token]
+              properties:
+                pickup_token: { type: string, format: password }
+      responses:
+        "200":
+          description: Pickup recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/operator/demo/reset:
+    post:
+      tags: [Operator]
+      operationId: resetDemo
+      summary: Destructively reset local demo state
+      description: Only for an explicitly disposable local instance. Not exposed by MCP.
+      security: [{ operatorToken: [] }]
+      responses:
+        "200": { description: Local demo reset }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/dev/webhooks/paid:
+    post:
+      tags: [Local checkout]
+      operationId: acceptSyntheticPaidEvent
+      summary: Persist an explicitly synthetic local paid event
+      description: This development route is not a cryptographically authenticated PSP webhook.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [order_id, event_key]
+              properties:
+                order_id: { type: string }
+                event_key: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        "202": { description: Event persisted for the local worker }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/charges:
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: createSimulatedCharge
+      summary: Create or retrieve a synthetic charge at the order's authoritative value
+      description: Repeated calls for an order reuse its single persisted simulated charge. No PSP or money movement occurs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [order_id]
+              properties:
+                order_id: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        "200":
+          description: Synthetic charge created or retrieved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulatedCharge" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/charges/{order_id}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    get:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: getSimulatedCharge
+      summary: Read the synthetic charge for one order
+      responses:
+        "200":
+          description: Persisted local charge
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulatedCharge" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/charges/{order_id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: retrySimulatedCharge
+      summary: Recover the existing synthetic charge for one order
+      description: Reuses the same order reference; it does not create a second order or contact a PSP.
+      responses:
+        "200":
+          description: Existing synthetic charge
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulatedCharge" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/charges/{order_id}/pay:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: simulateChargePayment
+      summary: Submit a synthetic paid event to the local backend
+      description: A successful response is event acceptance, not completed processing or a payment receipt.
+      responses:
+        "200":
+          description: Synthetic event accepted or already accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulatorMessage" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/dev/webhooks/{order_id}/paid:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: replaySyntheticPaidEvent
+      summary: Replay a synthetic paid event through the local simulator
+      description: This route is not a cryptographically authenticated PSP webhook.
+      responses:
+        "200": { description: Synthetic event accepted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/dev/webhooks/{order_id}/late_paid:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: simulateLatePaidEvent
+      summary: Submit a synthetic late-paid event for manual-review coverage
+      responses:
+        "200": { description: Synthetic late event accepted for processing }
+        "502": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/dev/scenarios/{scenario_name}:
+    parameters:
+      - name: scenario_name
+        in: path
+        required: true
+        schema: { type: string, enum: [timeout, rate-limit, delay] }
+      - name: order_id
+        in: query
+        required: false
+        description: Required only for the timeout scenario; its charge is persisted before the synthetic timeout.
+        schema: { type: string, maxLength: 200 }
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: runLocalSimulatorScenario
+      summary: Run a named local failure or delay fixture
+      description: Development-only behavior; never a remote PSP response.
+      responses:
+        "200": { description: Scenario completed }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/BadRequest" }
+        "429":
+          description: Synthetic rate limit
+          headers:
+            Retry-After:
+              schema: { type: integer, const: 1 }
+        "504": { $ref: "#/components/responses/UnexpectedError" }
+  /v1/dev/scenarios/{scenario_name}/{order_id}:
+    parameters:
+      - name: scenario_name
+        in: path
+        required: true
+        schema: { type: string, enum: [duplicate_paid] }
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [Local simulator]
+      servers:
+        - url: http://127.0.0.1:8081
+          description: Separate loopback-only local simulator
+      operationId: runOrderSimulatorScenario
+      summary: Re-deliver a synthetic paid event for an order
+      responses:
+        "200": { description: Synthetic event re-delivered }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+components:
+  parameters:
+    OrderID:
+      name: order_id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,128}$" }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        { type: string, minLength: 16, maxLength: 128, pattern: "^[!-~]+$" }
+  securitySchemes:
+    orderCapability:
+      type: http
+      scheme: bearer
+      description: Per-order capability; an ID alone does not grant access.
+    checkoutGrant:
+      type: http
+      scheme: bearer
+      description: Short-lived read-only grant for one local checkout session.
+    operatorToken:
+      type: http
+      scheme: bearer
+      description: Local-only demo operator token; not production identity.
+  schemas:
+    Offer:
+      type: object
+      required:
+        [id, title, price_cents, available_units, reservation_ttl_seconds]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        price_cents: { type: integer, minimum: 1 }
+        available_units: { type: integer, minimum: 0 }
+        reservation_ttl_seconds: { type: integer, minimum: 1 }
+    Order:
+      type: object
+      required: [id, offer_id, amount_cents, state, expires_at]
+      properties:
+        id: { type: string }
+        offer_id: { type: string }
+        amount_cents: { type: integer, minimum: 1 }
+        state:
+          type: string
+          enum: [pending_payment, paid, expired, payment_exception]
+        expires_at: { type: string, format: date-time }
+        picked_up_at: { type: string, format: date-time }
+    CreatedOrder:
+      allOf:
+        - { $ref: "#/components/schemas/Order" }
+        - type: object
+          required: [order_access_token, order_token_expires_at]
+          properties:
+            order_access_token: { type: string, format: password }
+            order_token_expires_at: { type: string, format: date-time }
+    LocalCheckout:
+      type: object
+      required:
+        [
+          checkout_id,
+          order_id,
+          charge_id,
+          amount_cents,
+          status,
+          charge_status,
+          order_state,
+          expires_at,
+        ]
+      properties:
+        checkout_id: { type: string, format: uuid }
+        order_id: { type: string }
+        charge_id: { type: string }
+        amount_cents: { type: integer, minimum: 1 }
+        status:
+          { type: string, enum: [pending, paid, expired, payment_exception] }
+        charge_status: { type: string }
+        order_state: { type: string }
+        expires_at: { type: string, format: date-time }
+    OperatorLocalCheckout:
+      allOf:
+        - { $ref: "#/components/schemas/LocalCheckout" }
+        - type: object
+          required: [currency, mode]
+          properties:
+            currency: { type: string, const: BRL }
+            mode: { type: string, const: local_simulation }
+    LocalCheckoutGrant:
+      allOf:
+        - { $ref: "#/components/schemas/LocalCheckout" }
+        - type: object
+          required: [currency, mode, access_token, token_expires_at]
+          properties:
+            currency: { type: string, const: BRL }
+            mode: { type: string, const: local_simulation }
+            access_token: { type: string, format: password }
+            token_expires_at: { type: string, format: date-time }
+    MerchantCheckout:
+      type: object
+      required: [checkout_id, order_id, amount_cents, status, charge_status, expires_at]
+      allOf:
+        - if:
+            properties:
+              status: { const: pending }
+          then:
+            required: [pix_copy_paste]
+      properties:
+        checkout_id: { type: string, format: uuid }
+        order_id: { type: string }
+        amount_cents: { type: integer, minimum: 1 }
+        status: { type: string, enum: [pending, paid, expired] }
+        charge_status: { type: string, enum: [ACTIVE, COMPLETED, EXPIRED] }
+        expires_at: { type: string, format: date-time }
+        pix_copy_paste: { type: string, minLength: 1, maxLength: 4096 }
+    MerchantCheckoutGrant:
+      allOf:
+        - { $ref: "#/components/schemas/MerchantCheckout" }
+        - type: object
+          required: [currency, access_token, token_expires_at]
+          properties:
+            currency: { type: string, const: BRL }
+            access_token: { type: string, format: password }
+            token_expires_at: { type: string, format: date-time }
+    SimulatedCharge:
+      type: object
+      required: [id, order_id, amount_cents, status, order_state]
+      properties:
+        id: { type: string }
+        order_id: { type: string }
+        amount_cents: { type: integer, minimum: 1 }
+        status: { type: string, enum: [pending, paid] }
+        order_state:
+          {
+            type: string,
+            enum: [pending_payment, paid, expired, payment_exception],
+          }
+    SimulatorMessage:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        at: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [message, error_code]
+      properties:
+        message: { type: string }
+        error_code: { type: string }
+        extra: { type: object, additionalProperties: true }
+  responses:
+    LocalCheckoutGrant:
+      description: Local checkout grant; never contains a Pix payload
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LocalCheckoutGrant" }
+    MerchantCheckoutGrant:
+      description: Merchant checkout grant with provider-issued Pix data only while pending
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MerchantCheckoutGrant" }
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Capability or operator authentication required
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Conflict or invalid state transition
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnexpectedError:
+      description: Unexpected internal error without implementation details
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

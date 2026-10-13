@@ -41,4 +41,4 @@ Não execute os dois backends na mesma porta 8080. O pedido fixo/rota de criaç�
 
 ## Próxima integração
 
-Reaproveitar o contrato HTTP externo reduz necessidade de sandbox para testes de adapter. Ainda faltam vincular pedido/valor, persistir tentativa/idempotência, emitir sessão restrita ao pedido e obter confirmação pelo caminho autoritativo. Para MCP, começar por consulta de cobrança correlacionada; criação direta no PSP não pode contornar reserva de estoque/agenda.
+Reaproveitar o contrato HTTP externo reduz necessidade de sandbox para testes de adapter. O backend Ofertas agora vincula pedido/valor autoritativo, persiste tentativa/correlationID antes de um único POST, emite sessão restrita ao pedido e verifica/deduplica webhook via fixture local. Nenhuma escrita PSP foi executada. API merchant permanece opt-in e pode cobrar dinheiro caso AppID seja configurado; sem ele, o simulador local continua sendo o único caminho. Para MCP, manter consulta somente leitura; criação direta no PSP não pode contornar reserva de estoque/agenda.

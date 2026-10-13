@@ -12,14 +12,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/testdb"
 )
 
 func integrationStore(t *testing.T) *Store {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
-	}
+	return integrationStoreAtURL(t, testdb.URL(t))
+}
+
+func integrationStoreAtURL(t *testing.T, url string) *Store {
+	t.Helper()
 	ctx := context.Background()
 	s, err := Open(ctx, url)
 	if err != nil {
@@ -432,7 +434,8 @@ func TestWebhookEventKeyCannotBeReusedAcrossOrders(t *testing.T) {
 }
 
 func TestWorkerRecoversEventAfterExpiredLease(t *testing.T) {
-	s := integrationStore(t)
+	dbURL := testdb.URL(t)
+	s := integrationStoreAtURL(t, dbURL)
 	order, err := s.CreateOrder(context.Background(), offerID(t)+"-lease", offerID(t))
 	if err != nil {
 		t.Fatal(err)
@@ -451,17 +454,29 @@ func TestWorkerRecoversEventAfterExpiredLease(t *testing.T) {
 	if _, err := s.pool.Exec(context.Background(), `UPDATE payment_events SET lease_until=now()-interval '1 second' WHERE id=$1`, eventID); err != nil {
 		t.Fatal(err)
 	}
-	processed, err = s.ProcessPaymentEvents(context.Background(), 10)
+	restarted, err := Open(context.Background(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restarted.Close)
+	if err := restarted.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	processed, err = restarted.ProcessPaymentEvents(context.Background(), 10)
 	if err != nil || processed != 1 {
-		t.Fatalf("recovered lease processed=%d err=%v", processed, err)
+		t.Fatalf("restarted worker recovered lease processed=%d err=%v", processed, err)
 	}
 	var attempts int
 	var processedAt *time.Time
-	if err := s.pool.QueryRow(context.Background(), `SELECT attempts,processed_at FROM payment_events WHERE id=$1`, eventID).Scan(&attempts, &processedAt); err != nil {
+	if err := restarted.pool.QueryRow(context.Background(), `SELECT attempts,processed_at FROM payment_events WHERE id=$1`, eventID).Scan(&attempts, &processedAt); err != nil {
 		t.Fatal(err)
 	}
 	if attempts != 2 || processedAt == nil {
 		t.Fatalf("attempts=%d processed_at=%v", attempts, processedAt)
+	}
+	order, err = restarted.GetOrder(context.Background(), order.ID)
+	if err != nil || order.State != "paid" {
+		t.Fatalf("order after restarted worker=%#v err=%v", order, err)
 	}
 }
 

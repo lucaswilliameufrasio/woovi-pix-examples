@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:click_collect_app/click_collect_api.dart';
@@ -75,6 +76,53 @@ void main() {
       },
     );
 
+    test('Should restore private order access after client restart', () async {
+      final credentials = MemoryCredentialStore();
+      final reservation = ClickCollectApi(
+        baseUrl: 'http://127.0.0.1:8082',
+        credentials: credentials,
+        client: MockClient((request) async {
+          expect(request.method, 'POST');
+          return http.Response(
+            jsonEncode(reservedOrderJson()),
+            201,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      addTearDown(reservation.close);
+      final created = await reservation.reserve('house-cake');
+
+      final restored = ClickCollectApi(
+        baseUrl: 'http://127.0.0.1:8082',
+        credentials: credentials,
+        client: MockClient((request) async {
+          expect(request.method, 'GET');
+          expect(request.url.path, '/v1/orders/${created.order.id}');
+          expect(
+            request.headers['Authorization'],
+            'Bearer ${created.accessToken}',
+          );
+          final order = Map<String, Object?>.from(reservedOrderJson())
+            ..remove('order_access_token')
+            ..remove('pickup_code');
+          return http.Response(
+            jsonEncode(order),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      addTearDown(restored.close);
+
+      final orders = await restored.loadSavedOrders();
+
+      expect(orders, hasLength(1));
+      expect(orders.single.order.id, created.order.id);
+      expect(orders.single.accessToken, created.accessToken);
+      expect(orders.single.pickupCode, created.pickupCode);
+    });
+
     test(
       'Should reject unknown independent payment and fulfillment states',
       () {
@@ -115,6 +163,31 @@ void main() {
             ),
           ),
         );
+      },
+    );
+
+    test(
+      'Should report a reservation timeout as unknown without retrying',
+      () async {
+        final credentials = MemoryCredentialStore();
+        var requests = 0;
+        final api = ClickCollectApi(
+          baseUrl: 'http://127.0.0.1:8082',
+          credentials: credentials,
+          client: MockClient((_) async {
+            requests += 1;
+            throw TimeoutException('fixture timeout');
+          }),
+        );
+        addTearDown(api.close);
+
+        await expectLater(
+          api.reserve('house-cake'),
+          throwsA(isA<UnknownReservationOutcome>()),
+        );
+
+        expect(requests, 1);
+        expect(credentials.values, isEmpty);
       },
     );
   });

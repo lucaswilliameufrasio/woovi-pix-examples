@@ -26,6 +26,23 @@ func (a API) issueCustomerCheckout(w http.ResponseWriter, r *http.Request) {
 	a.issueCheckout(w, r, true)
 }
 
+func (a API) getOperatorLocalCheckout(w http.ResponseWriter, r *http.Request) {
+	checkout, err := a.Store.GetOperatorLocalCheckout(r.Context(), r.PathValue("order_id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "CHECKOUT_NOT_FOUND")
+		return
+	}
+	if err != nil {
+		writeLocalCheckoutError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.LocalCheckout
+		Currency string `json:"currency"`
+		Mode     string `json:"mode"`
+	}{LocalCheckout: checkout, Currency: "BRL", Mode: "local_simulation"})
+}
+
 func (a API) issueCheckout(w http.ResponseWriter, r *http.Request, customer bool) {
 	orderToken := ""
 	if customer {
@@ -92,7 +109,7 @@ func validCheckoutKey(key string) bool {
 	return true
 }
 
-func (a API) getLocalCheckout(w http.ResponseWriter, r *http.Request) {
+func (a API) getLocalCheckoutSimulation(w http.ResponseWriter, r *http.Request) {
 	// This endpoint remains local-demo-only even if used by an SDK transport.
 	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		writeError(w, http.StatusUnauthorized, "CHECKOUT_UNAUTHORIZED")

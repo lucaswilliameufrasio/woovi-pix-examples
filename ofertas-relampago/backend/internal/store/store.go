@@ -121,6 +121,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		_ = tx.Rollback(ctx)
 		return fmt.Errorf("migrate order access: %w", err)
 	}
+	if _, err := tx.Exec(ctx, merchantCheckoutSchema); err != nil {
+		_ = tx.Rollback(ctx)
+		return fmt.Errorf("migrate merchant checkout: %w", err)
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO offers(id,title,price_cents,total_units,available_units,reservation_ttl_seconds)
 		VALUES ('demo-offer','Sacola surpresa — demonstração local',2500,1,1,120) ON CONFLICT(id) DO NOTHING`)
 	if err != nil {
@@ -362,6 +366,9 @@ func (s *Store) ResetDemo(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM payment_events`); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM woovi_webhook_events`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM simulated_charges`); err != nil {
 		return err
 	}
@@ -403,7 +410,28 @@ func (s *Store) HasPaidEvent(ctx context.Context, orderID string) (bool, error) 
 
 func (s *Store) CreateSimulatedCharge(ctx context.Context, orderID string, amount int64) (SimulatedCharge, error) {
 	chargeID := "sim-" + orderID
-	if _, err := s.pool.Exec(ctx, `INSERT INTO simulated_charges(order_id,charge_id,amount_cents,status) VALUES($1,$2,$3,'pending') ON CONFLICT(order_id) DO NOTHING`, orderID, chargeID, amount); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return SimulatedCharge{}, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+	var lockedOrderID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM orders WHERE id=$1 FOR UPDATE`, orderID).Scan(&lockedOrderID); err != nil {
+		return SimulatedCharge{}, err
+	}
+	var merchantAttemptExists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM merchant_charge_attempts WHERE order_id=$1)`, orderID).Scan(&merchantAttemptExists); err != nil {
+		return SimulatedCharge{}, err
+	}
+	if merchantAttemptExists {
+		return SimulatedCharge{}, ErrCheckoutNotEligible
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO simulated_charges(order_id,charge_id,amount_cents,status) VALUES($1,$2,$3,'pending') ON CONFLICT(order_id) DO NOTHING`, orderID, chargeID, amount); err != nil {
+		return SimulatedCharge{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return SimulatedCharge{}, err
 	}
 	charge, err := s.GetSimulatedCharge(ctx, orderID)

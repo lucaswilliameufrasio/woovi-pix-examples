@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:woovi_pix_flutter/woovi_pix_flutter.dart';
 
 import 'order_access.dart';
 
@@ -90,6 +93,7 @@ class OffersApi {
     http.Client? client,
     OrderAccessStore? accessStore,
     DateTime Function()? now,
+    this.merchantCheckoutEnabled = false,
   }) : _baseUri = _localBase(baseUrl),
        _client = client ?? http.Client(),
        _accessStore = accessStore ?? const SecureOrderAccessStore(),
@@ -115,11 +119,17 @@ class OffersApi {
   final http.Client _client;
   final OrderAccessStore _accessStore;
   final DateTime Function() _now;
+  final bool merchantCheckoutEnabled;
   final Map<String, OrderAccess> _access = {};
   final Set<String> _unpersisted = {};
   final Set<String> _revoked = {};
 
   bool accessWasPersisted(String id) => !_unpersisted.contains(id);
+
+  Uri get baseUri => _baseUri;
+
+  HttpCheckoutTransport createCheckoutStatusTransport() =>
+      HttpCheckoutTransport(baseUrl: _baseUri, client: _client);
 
   Future<http.Response> _request(
     String method,
@@ -152,6 +162,10 @@ class OffersApi {
     baseUrl: const String.fromEnvironment(
       'API_BASE_URL',
       defaultValue: 'http://127.0.0.1:8080',
+    ),
+    merchantCheckoutEnabled: const bool.fromEnvironment(
+      'WOOVI_MERCHANT_CHECKOUT_ENABLED',
+      defaultValue: false,
     ),
   );
 
@@ -209,6 +223,132 @@ class OffersApi {
   }
 
   Future<DemoOrder> getOrder(String orderId) async {
+    final access = await _orderAccess(orderId);
+    final response = await _request(
+      'GET',
+      '/v1/customer/orders/${Uri.encodeComponent(orderId)}',
+      headers: {'authorization': 'Bearer ${access.token}'},
+    );
+    if (response.statusCode == 401) {
+      _revoked.add(orderId);
+      _access.remove(orderId);
+      throw const OffersApiException(
+        'A credencial do pedido expirou ou foi revogada. Procure o operador local.',
+        'ORDER_UNAUTHORIZED',
+      );
+    }
+    final body = _decodeBody(response);
+    if (response.statusCode != 200) _throwApiError(body);
+    if (body is! Map<String, dynamic>) {
+      throw const FormatException('Pedido inválido.');
+    }
+    final order = DemoOrder.fromJson(body);
+    if (order.id != orderId) {
+      throw const FormatException('A API retornou outro pedido.');
+    }
+    return order;
+  }
+
+  Future<CheckoutSession> createMerchantCheckout(
+    String orderId, {
+    String? expiredCheckoutId,
+  }) async {
+    if (!merchantCheckoutEnabled) {
+      throw const OffersApiException(
+        'Checkout merchant não está habilitado neste build local.',
+        'CHECKOUT_DISABLED',
+      );
+    }
+    final order = await getOrder(orderId);
+    final access = await _orderAccess(orderId);
+    final idempotencyKey = await _merchantCheckoutIdempotencyKey(
+      orderId,
+      expiredCheckoutId: expiredCheckoutId,
+    );
+    try {
+      final response = await _request(
+        'POST',
+        '/v1/customer/orders/${Uri.encodeComponent(orderId)}/pix-checkout',
+        headers: {
+          'authorization': 'Bearer ${access.token}',
+          'idempotency-key': idempotencyKey,
+        },
+        body: '',
+      );
+      final body = _decodeBody(response);
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        _throwApiError(body);
+      }
+      if (body is! Map<String, dynamic>) {
+        throw const FormatException('Sessão de checkout inválida.');
+      }
+      final session = CheckoutSession.fromJson(Map<String, Object?>.from(body));
+      if (session.id.isEmpty || session.amountCents != order.amountCents) {
+        throw const FormatException(
+          'A sessão de checkout não corresponde ao valor autoritativo do pedido.',
+        );
+      }
+      return session;
+    } on OffersApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const OffersApiException(
+        'Resultado incerto. Tente novamente com a mesma sessão; a criação não será repetida às cegas.',
+        'CHECKOUT_RESULT_UNKNOWN',
+      );
+    }
+  }
+
+  Future<String> _merchantCheckoutIdempotencyKey(
+    String orderId, {
+    String? expiredCheckoutId,
+  }) async {
+    if (expiredCheckoutId != null &&
+        !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(expiredCheckoutId)) {
+      throw const OffersApiException(
+        'Referência de checkout inválida.',
+        'CHECKOUT_INVALID_RESPONSE',
+      );
+    }
+    try {
+      if (expiredCheckoutId != null) {
+        final replacement = _buildMerchantCheckoutKey(
+          orderId,
+          expiredCheckoutId,
+        );
+        await _accessStore
+            .writeMerchantCheckoutKey(_baseUri.origin, orderId, replacement)
+            .timeout(const Duration(seconds: 8));
+        return replacement;
+      }
+      final saved = await _accessStore
+          .readMerchantCheckoutKey(_baseUri.origin, orderId)
+          .timeout(const Duration(seconds: 8));
+      if (saved != null && _validMerchantCheckoutKey(saved)) {
+        return saved;
+      }
+      final initial = _buildMerchantCheckoutKey(orderId, 'initial');
+      await _accessStore
+          .writeMerchantCheckoutKey(_baseUri.origin, orderId, initial)
+          .timeout(const Duration(seconds: 8));
+      return initial;
+    } catch (_) {
+      throw const OffersApiException(
+        'Não foi possível persistir a chave segura de checkout; nenhuma cobrança foi enviada.',
+        'CHECKOUT_KEY_UNAVAILABLE',
+      );
+    }
+  }
+
+  String _buildMerchantCheckoutKey(String orderId, String generation) =>
+      'offers-merchant-checkout-${sha256.convert(utf8.encode('$orderId:$generation'))}';
+
+  bool _validMerchantCheckoutKey(String key) =>
+      key.length >= 16 &&
+      key.length <= 128 &&
+      RegExp(r'^[!-~]+$').hasMatch(key);
+
+  Future<OrderAccess> _orderAccess(String orderId) async {
     if (!RegExp(r'^[A-Za-z0-9_-]{1,200}$').hasMatch(orderId) ||
         _revoked.contains(orderId)) {
       throw const OffersApiException(
@@ -236,29 +376,7 @@ class OffersApi {
         'ORDER_UNAUTHORIZED',
       );
     }
-    final response = await _request(
-      'GET',
-      '/v1/customer/orders/${Uri.encodeComponent(orderId)}',
-      headers: {'authorization': 'Bearer ${access.token}'},
-    );
-    if (response.statusCode == 401) {
-      _revoked.add(orderId);
-      _access.remove(orderId);
-      throw const OffersApiException(
-        'A credencial do pedido expirou ou foi revogada. Procure o operador local.',
-        'ORDER_UNAUTHORIZED',
-      );
-    }
-    final body = _decodeBody(response);
-    if (response.statusCode != 200) _throwApiError(body);
-    if (body is! Map<String, dynamic>) {
-      throw const FormatException('Pedido inválido.');
-    }
-    final order = DemoOrder.fromJson(body);
-    if (order.id != orderId) {
-      throw const FormatException('A API retornou outro pedido.');
-    }
-    return order;
+    return access;
   }
 
   dynamic _decodeBody(http.Response response) {

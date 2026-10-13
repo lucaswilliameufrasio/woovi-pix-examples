@@ -1,6 +1,21 @@
 package main
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestLocalHTTPServerBoundsConnectionsAndHeaders(t *testing.T) {
+	server := localHTTPServer(http.NotFoundHandler())
+	if server.ReadHeaderTimeout != 5*time.Second ||
+		server.ReadTimeout != 10*time.Second ||
+		server.WriteTimeout != 15*time.Second ||
+		server.IdleTimeout != 60*time.Second ||
+		server.MaxHeaderBytes != 16*1024 {
+		t.Fatal("local HTTP server must enforce bounded timeouts and header size")
+	}
+}
 
 func TestLoopbackAddress(t *testing.T) {
 	tests := []struct {

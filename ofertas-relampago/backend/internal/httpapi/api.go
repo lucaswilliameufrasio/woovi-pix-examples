@@ -16,7 +16,11 @@ import (
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/store"
 )
 
-type API struct{ Store *store.Store }
+type API struct {
+	Store                  *store.Store
+	MerchantChargeProvider MerchantChargeProvider
+	WebhookVerifier        WebhookSignatureVerifier
+}
 
 type apiError struct {
 	Message   string         `json:"message"`
@@ -44,6 +48,9 @@ var errorMessages = map[string]string{
 	"CHECKOUT_NOT_ELIGIBLE": "O pedido não permite iniciar um checkout.",
 	"PAYMENT_EXCEPTION":     "O pagamento requer análise manual; não autoriza retirada.",
 	"ORDER_UNAUTHORIZED":    "A credencial do pedido é inválida ou expirou.",
+	"CHECKOUT_NOT_FOUND":    "Checkout não encontrado.",
+	"CHECKOUT_PROCESSING":   "O resultado da cobrança ainda está sendo reconciliado.",
+	"WEBHOOK_UNAUTHORIZED":  "A assinatura do webhook é inválida.",
 }
 
 func (a API) Handler() http.Handler {
@@ -66,6 +73,7 @@ func (a API) Handler() http.Handler {
 	mux.Handle("POST /v1/operator/orders/{order_id}/pickup-token", a.operatorOnly(a.issuePickupToken))
 	mux.Handle("POST /v1/operator/orders/{order_id}/pickup", a.operatorOnly(a.redeemPickup))
 	mux.Handle("POST /v1/operator/orders/{order_id}/checkout", privateCheckout(a.operatorOnly(a.issueLocalCheckout)))
+	mux.Handle("GET /v1/operator/orders/{order_id}/checkout", privateCheckout(a.operatorOnly(a.getOperatorLocalCheckout)))
 	mux.Handle("POST /v1/operator/demo/reset", a.operatorOnly(a.resetDemo))
 	if os.Getenv("DEMO_MODE") == "true" {
 		// Compatibility path, not a public lookup: the same order capability
@@ -74,6 +82,12 @@ func (a API) Handler() http.Handler {
 		mux.Handle("GET /v1/customer/orders/{order_id}", privateCheckout(http.HandlerFunc(a.getCustomerOrder)))
 		mux.Handle("POST /v1/customer/orders/{order_id}/checkout", privateCheckout(http.HandlerFunc(a.issueCustomerCheckout)))
 		mux.Handle("GET /v1/checkout-sessions/{checkout_id}", privateCheckout(http.HandlerFunc(a.getLocalCheckout)))
+		if a.MerchantChargeProvider != nil {
+			mux.Handle("POST /v1/customer/orders/{order_id}/pix-checkout", privateCheckout(http.HandlerFunc(a.issueMerchantCheckout)))
+		}
+		if a.WebhookVerifier != nil {
+			mux.Handle("POST /v1/webhooks/woovi", http.HandlerFunc(a.wooviWebhook))
+		}
 		mux.HandleFunc("POST /v1/dev/webhooks/paid", a.paidWebhook)
 	}
 	return mux

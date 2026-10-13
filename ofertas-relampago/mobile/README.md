@@ -57,6 +57,10 @@ São dois schemas exclusivos e **duas execuções de processo do app por schema*
 
 Validado no emulador Android genérico com armazenamento nativo real e processo novo; **não** comprova aparelho físico, iOS/Keychain, todos os cenários de lifecycle/rede/expiração, resistência a backup/comprometimento ou checkout Pix/SDK.
 
-## SDK Pix
+## SDK Pix merchant (opt-in, pode cobrar)
 
-O package Flutter local está incluído como dependência e sua API pública pode ser compilada pelo app. Backend já autoriza sessão local vinculada ao pedido por capability, mas essa sessão **não tem payload Pix**: o parser SDK exige `pix_copy_paste` para `pending`. UI SDK/QR permanece desabilitada até adapter PSP/payload legítimo; não invente string ou contorne o parser. O endpoint genérico do sample SDK não autoriza os pedidos desta demo. Checkout irmão não foi modificado.
+O package Flutter local está incluído sem alterações no checkout irmão. O app padrão continua no simulador sem QR. Para compilar a affordance merchant, `WOOVI_MERCHANT_CHECKOUT_ENABLED=true` é um Dart define **sem segredo**; a API precisa estar configurada separadamente com `WOOVI_APP_ID` no backend. Sem AppID, a rota de cobrança nem é registrada. Com AppID e sem `WOOVI_API_BASE_URL`, o backend usa a API de produção e pode cobrar dinheiro: mantenha ambas as configurações ausentes salvo autorização explícita e conta apropriada. AppID nunca entra no app, browser, argumentos Flutter ou artefatos.
+
+A chamada merchant exige capability do pedido, usa preço autoritativo do servidor e chave persistida em secure storage antes de chamar a API. Retry conserva a chave; uma chave nova só é derivada depois de status de cobrança `expired` confirmado. Timeout é incerto e a API reconcilia somente com GET; não é prova de que a cobrança não exista. O SDK só recebe `pix_copy_paste` emitido pelo provedor quando status for `pending`. Nunca invente payload para testes nem contorne `CheckoutSession.fromJson`; paid/expired podem ser apresentados sem código Pix. A sessão local do simulador não é sessão Pix. A rota webhook verifica assinatura RSA dos bytes originais e persiste/deduplica antes do ACK, mas a API desta demo continua loopback-only e não é endpoint público para callback de produção.
+
+O SDK e o adapter foram exercitados contra fixtures HTTP locais; isso não valida sandbox, produção, identidade humana, exposição de webhook, QR pagável ou iOS/Keychain. Veja `docs/offers-contract.md` e `docs/sandbox.md`. Nenhum segredo, chamada PSP real ou pagamento é necessário para os comandos locais de verificação acima.

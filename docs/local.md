@@ -5,6 +5,7 @@ Comandos em Bash, partindo da raiz de `woovi-pix-examples`, salvo indicação co
 ## 1. Preparar ferramentas e SDK
 
 - Docker com Compose; mise; FVM; Python 3 para o smoke; `curl` e `jq` para os exemplos manuais.
+- Para consultar dados por MCP, use o [servidor MCP local](../demo-mcp/README.md), sempre contra a API loopback da demo ativa.
 - `mise install` na raiz instala Go/Node nas versões de `mise.toml`.
 - Faça checkout de `woovi-pix-flutter-sdk` ao lado deste repositório, na versão compatível com o app. A dependência Flutter é por caminho relativo, não um pacote publicado.
 - Dentro de `ofertas-relampago/mobile`, execute `fvm install` para a versão de `.fvmrc` e `fvm flutter pub get`.
@@ -68,7 +69,7 @@ fvm flutter pub get
 fvm flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080
 ```
 
-Crie um pedido e veja seu estado; **Meus pedidos** guarda até 20 IDs no aparelho e os reconsulta somente com capability válida no armazenamento seguro. ID sozinho não autoriza acesso; prazo de vinte minutos. O pedido ativo tem polling, pausa em background e backoff em falhas; 401 encerra polling e remove confirmação antiga. HTTP é permitido apenas no Android debug. SDK incluído, mas checkout Pix desabilitado.
+Crie um pedido e veja seu estado; **Meus pedidos** guarda até 20 IDs no aparelho e os reconsulta somente com capability válida no armazenamento seguro. ID sozinho não autoriza acesso; prazo de vinte minutos. O pedido ativo tem polling, pausa em background e backoff em falhas; 401 encerra polling e remove confirmação antiga. HTTP é permitido apenas no Android debug. SDK incluído; o checkout merchant permanece desligado por padrão. O Dart define `WOOVI_MERCHANT_CHECKOUT_ENABLED=true` só habilita a affordance mobile; para a rota existir, o backend também precisa de `WOOVI_APP_ID`. Sem `WOOVI_API_BASE_URL`, o backend usa a API oficial de produção e pode cobrar dinheiro. Não configure esses valores nem use o fluxo sem autorização específica; testes locais usam somente fixtures HTTP e nenhum Pix inventado.
 
 Web e mobile disputam a mesma última unidade: não reserve nas duas interfaces esperando dois pedidos. Para comparar, use instâncias/bancos isolados ou complete um teste e prepare uma nova fixture.
 
@@ -220,16 +221,26 @@ uvx ruff@0.14.10 format --check tooling
 Backend, dentro de `ofertas-relampago/backend`:
 
 ```sh
-TEST_DATABASE_URL="$DATABASE_URL" mise exec -- go test -race -p=1 -count=3 ./...
+TEST_DATABASE_URL="$DATABASE_URL" mise exec -- go test -race -count=3 ./...
 mise exec -- go build ./...
 mise exec -- go vet ./...
 gofmt -l .
 golangci-lint run ./...
 ```
 
-Rode suites PostgreSQL numa instância de teste sem API/worker externo simultâneo: eles consumiriam a mesma fila. Sem `TEST_DATABASE_URL`, integração é ignorada e não foi validada. `-p=1` evita competição entre pacotes, não remove testes concorrentes internos. Web/mobile: comandos completos nos respectivos READMEs.
+Cada teste PostgreSQL cria e remove seu schema aleatório; fila, migrações e fixtures ficam isoladas, inclusive entre pacotes Go executados em paralelo. Use somente URL loopback de banco local. Sem `TEST_DATABASE_URL`, a integração é ignorada e não foi validada. Web/mobile: comandos completos nos respectivos READMEs.
 
 Interrompa servidores/apps com Ctrl+C. Dentro de `ofertas-relampago/backend`, `docker compose -p woovi-offers stop postgres` para parar sem apagar dados. O reset de demo remove pedidos/eventos/cobranças: somente por decisão explícita do operador em instância descartável, nunca para contornar pagamento incerto. Este roteiro não o executa.
+
+## Smoke integrado das três demos
+
+Depois de instalar as dependências web e o Chromium/Playwright fixados para cada demo, execute da raiz:
+
+```sh
+python3 tooling/run_all_demos_smoke.py
+```
+
+O orquestrador cria projetos Compose aleatórios e independentes, com três PostgreSQL descartáveis em portas loopback efêmeras. Roda os smokes Chromium existentes de Ofertas, Click & collect e Reservas e, no encerramento, remove somente os projetos/volumes temporários que criou. Não usa nem limpa os bancos Compose habituais, e não chama sandbox, PSP ou serviços remotos. Requer Docker Compose, `psql` local, mise e dependências/browser já preparados; falhas são resumidas sem imprimir logs ou credenciais.
 
 ## Troubleshooting
 

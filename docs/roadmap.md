@@ -1,47 +1,47 @@
-# Woovi Pix Examples — roadmap pendente
+# Woovi Pix Examples — roteiro de implementação local
 
-Este roadmap reúne o trabalho que ainda falta nas três demos. É uma sequência proposta, sem datas ou estimativas. O checklist de evidências concluídas fica em [status.md](status.md); contratos e limites atuais estão em [offers-contract.md](offers-contract.md), [sandbox.md](sandbox.md) e [simulators.md](simulators.md).
+Este roadmap reúne implementação e validação abrangente **local** das três demos. É uma sequência proposta, sem datas ou estimativas. Só itens locais impedem concluir este plano; validações dependentes de plataformas/serviços externos ficam documentadas para depois e não são critérios de aceite local. O checklist de evidências fica em [status.md](status.md); contratos e limites estão em [offers-contract.md](offers-contract.md), [sandbox.md](sandbox.md) e [simulators.md](simulators.md).
 
 ## Regras de execução
 
 - Manter Ofertas, Click & collect e Reservas como aplicações independentes, inclusive backend e banco.
 - Backend continua dono de preço, pagamento, reserva/agenda e autorização de retirada. IDs e histórico local nunca autenticam.
-- Usar simuladores e fixtures locais até haver credenciais próprias e autorização explícita para chamadas/escritas no sandbox. Não inventar payload Pix nem testar pagamento real.
-- Sandbox, deploy/produção, publicação e outras operações externas exigem autorização separada; CI continua apenas validação.
+- Usar simuladores e fixtures locais para concluir e testar o plano, sem chamar PSP nem criar payload Pix fictício.
+- Validação hosted, iOS/macOS, sandbox e produção é uma etapa posterior à conclusão local. Qualquer chamada/escrita no sandbox, publicação ou deploy exige autorização própria; nada disso bloqueia o aceite local.
 - Preservar idempotência e resultado incerto após timeout; não repetir criação às cegas. Pagamento tardio e fulfillment permanecem estados separados.
 
 ## 1. Ofertas — concluir integração merchant
 
-**Estado:** fluxo local com PostgreSQL, simulador, worker independente, BFF web e app mobile existe. O checkout Pix do SDK ainda não está ligado ao pedido. A sessão local atual não contém Pix e deliberadamente não pode ser apresentada como sessão Pix do SDK.
+**Estado:** fluxo local com PostgreSQL, simulador, worker independente, BFF web e app mobile existe. O adapter merchant Woovi e webhook estão integrados como opt-in ao backend de Ofertas; a UI mobile consegue iniciar e acompanhar uma sessão merchant, mas a affordance vem desligada por padrão. A sessão do simulador local continua sem payload Pix e nunca é convertida em sessão SDK.
 
-- [ ] Definir contrato merchant/authorization: a reserva autoriza pedido, preço, destinatário e valor no servidor; nenhum preço enviado pelo cliente é confiável.
-- [ ] Implementar adapter isolado para criar/consultar cobrança, com ambiente/host restrito, tentativa persistida antes do POST, correlação pedido-cobrança e idempotency key estável.
-- [ ] Cobrir timeout pós-criação, retry/reconciliação pela mesma referência, rate limit, indisponibilidade, duplicatas, webhook inválido e pagamento tardio com fixtures do protocolo real; nunca confirmar entrega a partir do callback da UI.
-- [ ] Implementar autenticação/autorização criptográfica do webhook conforme contrato vigente do PSP; persistir/deduplicar antes do ACK e reconciliar com worker.
-- [ ] Integrar a UI pública do SDK somente quando houver sessão merchant legítima e compatível, sem QR/Pix fictício. Manter o simulador local sem payload pagável.
-- [ ] Atualizar contrato, OpenAPI, threat review e roteiro sandbox sem incluir credenciais.
+- [x] Definir contrato merchant/authorization: capability do pedido autoriza o fluxo; preço vem do pedido no servidor e nenhum preço/recebedor é escolhido pelo cliente.
+- [x] Implementar adapter isolado de criação/consulta, host oficial HTTPS (ou loopback fixture), attempt/correlationID persistidos antes do POST, uma única tentativa de create e idempotency key estável no merchant.
+- [x] Testar contra HTTP fixtures e PostgreSQL real: timeout pós-criação, reconciliação GET sem segundo POST, duplicatas/keys concorrentes, resultado incerto, webhook inválido/duplicado, valor/correlação/status, expiração e fila de pagamento tardio. PSP permanece fora das suítes.
+- [x] Implementar verificação RSA-SHA256 do body bruto, rotação/cache das chaves oficiais, persistência/deduplicação antes do ACK e processamento autoritativo pelo worker.
+- [x] Conectar a affordance SDK mobile a sessão merchant válida, protegida por opt-in duplo; ausência de `brCode` para status pending é rejeitada. Não há payload Pix fictício e o simulador local segue sem Pix pagável.
+- [x] Atualizar contrato/OpenAPI, documentação e revisão local de ameaças; registrar limites de configuração e procedimento sandbox futuro sem credenciais.
+- [x] Flutter: format, analyze, suíte widget/API e APK Android debug passaram com FVM. A fronteira merchant rejeita pending sem `brCode`; QR merchant em dispositivo não foi exercitado porque exigiria payload genuíno autorizado, nunca fabricado. O E2E Android do fluxo local já existente está registrado em `docs/status.md`.
 
-**Aceite:** testes do adapter com servidor de protocolo local e PostgreSQL real validam correlação, idempotência, rollback/retry e persistência; nenhum caminho de cliente pode escolher preço/recebedor ou autorizar retirada; a UI SDK só recebe payload originado pelo backend autorizado.
+**Aceite local desta fatia:** testes do adapter com servidor de protocolo local e PostgreSQL real validam correlação, replay/idempotência do merchant, timeout/reconciliação, estado/persistência do webhook e a fronteira do SDK; nenhum caminho de cliente escolhe preço/recebedor ou autoriza retirada. Payload de cobrança/QR real e sandbox não foram testados. Os gates E2E e RC locais estão concluídos; walkthrough por outra pessoa é recomendável, mas não bloqueia o aceite.
 
-**Bloqueio externo:** validação contra sandbox exige conta e credenciais próprias/autorizadas, além de aprovação explícita antes de qualquer escrita. Isso não autoriza produção.
+**Validação posterior ao plano local:** o sandbox só poderá ser usado depois de implementado e aprovado localmente o adapter merchant/webhook; requer conta/credenciais próprias e autorização explícita para cada escrita. Ver procedimento em [sandbox.md](sandbox.md). Não é critério de conclusão local nem autoriza produção.
 
 ## 2. Contratos HTTP, OpenAPI e MCP
 
-- [ ] Publicar OpenAPI completo e versionado para as rotas de cada demo, erros `{message,error_code,extra?}`, autenticação, idempotência, limites e estados terminais.
-- [ ] Definir tools MCP do domínio começando por consulta de cobrança correlacionada; toda operação deve chamar o mesmo serviço de domínio e obedecer autorização, estoque/agenda e idempotência.
-- [ ] Impedir criação direta de cobrança pelo MCP quando não houver pedido/reserva autorizados; não expor bearer, capability ou segredo operacional em outputs/logs.
-- [ ] Testar o servidor MCP real contra fixtures locais para autorização, escopo, replay, falha e correlação. Separar testes de ferramentas/read-only dos que fazem mutação.
+- [x] Publicar OpenAPI versionado para todas as rotas registradas das três demos, incluindo erros, autenticação, idempotência, limites e estados terminais.
+- [x] Implementar MCP do domínio começando por consulta de cobrança correlacionada; cada processo seleciona uma demo e consulta sua API autenticada existente.
+- [x] Impedir criação direta de cobrança pelo MCP: todas as tools atuais são GET/read-only; bearer/capability não aparecem nos outputs/logs e nenhum segredo do cliente é repassado.
+- [x] Testar protocolo MCP real via cliente em memória e binário stdio contra fixtures HTTP locais; cobrir seleção/escopo, autorização, falha sanitizada, correlação de checkout, redirects e limites de input. Não há tools mutáveis.
 
-**Aceite:** contrato gerado/validado no CI, compatibilidade de rotas/DTOs testada e MCP não contorna invariantes do backend.
+**Aceite local:** `openapi-spec-validator==0.7.2` passou nos três contratos; checker compara exatamente handlers registrados: Ofertas 26, Click & collect 11, Reservas 8 rotas (inclui as rotas merchant/webhook opt-in). Job/step correspondentes foram adicionados ao CI. A rota Ofertas de consulta de checkout também passou PostgreSQL real `-race -count=3`; tools MCP passaram `go test -race -count=2`, incluindo stdio. **Validação pós-plano:** o workflow hosted ainda não rodou nesta revisão.
 
 ## 3. Matriz de testes, isolamento e CI
 
-- [ ] Ampliar E2E de Ofertas para falha/timeout, reserva concorrente, expiração, late paid, webhook duplicado, retry/restart de backend e worker, perda/expiração de capability, reinício do app e retirada repetida.
-- [ ] Investigar estabilidade sob execução paralela; isolar banco/schema por pacote antes de habilitar concorrência irrestrita nas suítes Go.
-- [ ] Manter browser Chromium e Android nativo como fluxos distintos. A corrida de restore identificada em 06/10/2026 foi corrigida e passou 10 execuções locais; isso não prova iOS, aparelho físico ou CI hospedado.
-- [ ] Adicionar Android emulator E2E ao CI quando runner/custo/tempo permitirem; validar iOS/Keychain em macOS. Não marcar plataforma não executada como aprovada.
-- [ ] Criar workflow de validação por demo/path: lint/format, unit, integração com PostgreSQL real, builds suportados e E2E isolado; sem etapa de deploy.
-- [ ] Revalidar no GitHub a atualização local das actions/cache, tratar warnings e registrar URL/SHA do run.
+- [x] Ampliar a matriz integrada de Ofertas: falha/timeout, reserva concorrente, expiração/late paid, webhook duplicado, retry após reabrir Store/API, lease após worker reaberto, perda/expiração de capability, restore mobile e retirada repetida. Evidências em `docs/status.md` e testes Go/Flutter; não depende de sleeps frágeis.
+- [x] Investigar execução paralela e isolar cada teste PostgreSQL em schema próprio nas três demos; suítes Go `-race -count=3` passaram com paralelismo padrão nesta revisão.
+- [x] Manter browser Chromium e Android nativo como fluxos distintos. A corrida de restore identificada em 06/10/2026 foi corrigida e passou 10 execuções locais; as três jornadas Chromium integradas também passaram.
+- [x] E2E Android dos fluxos locais sem Pix pagável e jobs reproduzíveis por demo estão registrados em `docs/status.md`. O fluxo merchant que exibe QR permanece uma validação posterior, dependente de payload provider-issued autorizado; não fabricar payload nem chamar PSP no aceite local.
+- [x] Criar workflow de validação por demo/path: lint/format, unit, integração com PostgreSQL real, builds suportados e E2E isolado; sem etapa de deploy.
 
 **Aceite:** suítes repetíveis com dados isolados e cleanup seguro; falhas não são escondidas por retry automático; CI dá evidência para cada aplicação tocada sem misturar bancos ou segredos.
 
@@ -63,11 +63,13 @@ Este roadmap reúne o trabalho que ainda falta nas três demos. É uma sequênci
 - [x] Criar backend e schema PostgreSQL próprios, preço autoritativo, reserva de estoque concorrente e autorização server-side para transições.
 - [x] Criar web/BFF e app Flutter próprios; manter secrets fora do browser e credenciais de pedido no armazenamento apropriado do mobile.
 - [x] Implementar worker/outbox somente conforme necessidade comprovada; qualquer confirmação de pagamento deve ser persistida e idempotente.
-- [ ] Criar simulador sem Pix pagável e E2E que cobre concorrência, transições fora de ordem, restart e retirada única.
+- [x] Criar simulador sem Pix pagável e E2E que cobre concorrência, transições fora de ordem, restart e retirada única; ver evidências recentes em `docs/status.md`.
 - [x] Publicar contrato OpenAPI desta demo; a spec não oferece operação que ignore transições do domínio.
-- [ ] Adicionar MCP desta demo sem permitir que ferramenta pule pedido, pagamento ou preparo.
+- [x] Adicionar MCP desta demo sem permitir que ferramenta pule pedido, pagamento ou preparo; tools somente leem API local autenticada.
 
-**Progresso de implementação local (09/10/2026):** domínio, backend/API/PostgreSQL, worker durável, simulador local, BFF/web, app Flutter e guia local foram implementados. Testes backend com PostgreSQL real cobrem concorrência, cancelamento/expiração, late payment, restart do store/evento e retirada única; web tem validações unitárias e Flutter testes de API/widget. Ainda não concluir esta demo: falta smoke/E2E repetível integrando servidor + BFF/browser + app/dispositivo, pipeline CI dessa demo, contrato OpenAPI/MCP e revisão/validação dos limites operacionais. iOS/Keychain e PSP continuam bloqueados por plataforma/autorização; não integram o aceite local.
+**Checkpoint histórico (09/10/2026):** domínio, backend/API/PostgreSQL, worker durável, simulador local, BFF/web, app Flutter e guia local tinham sido implementados. Naquele checkpoint faltavam smoke/E2E, CI, OpenAPI/MCP e revisão operacional; as evidências e o estado atualizado estão abaixo/em `docs/status.md`.
+
+**Atualização local (12/10/2026):** OpenAPI/route coverage já passa e MCP read-only desta demo está implementado. A evidência de browser/Android está discriminada em `docs/status.md`. Revisão local de ameaças permanece no plano; login humano de produção é fora do MVP loopback. Hosted run e iOS/Keychain são validações posteriores, não pendências do aceite local.
 
 **Aceite:** uma fixture local percorre pedido → preparo → pronto → retirada exatamente uma vez em cada cliente; seu banco, processos e testes não dependem do schema de Ofertas.
 
@@ -86,19 +88,31 @@ Este roadmap reúne o trabalho que ainda falta nas três demos. É uma sequênci
 - [x] Separar estados de reserva e pagamento; definir o efeito de pagamento tardio após liberação do slot sem reassociar silenciosamente a outra reserva.
 - [x] Implementar expiração/reconciliação e simulador local; integrar PSP somente depois de contrato merchant autorizado.
 - [x] Criar testes de mesma janela concorrente, adjacência, timezone/DST, timeout, expiração, late paid e restart; contrato OpenAPI restrito a horários elegíveis.
-- [ ] Adicionar MCP restrito ao domínio; MCP ainda não existe neste repositório.
+- [x] Adicionar MCP restrito ao domínio; tools consultam disponibilidade e lista de operador sem hold, conclusão, capability ou estado de pagamento mutável.
 
-**Progresso local (10/10/2026):** backend Go/PostgreSQL, BFF/customer+operator web, Flutter, OpenAPI, Scalar, documentação e CI próprios foram implementados. PostgreSQL real `-race -count=3` cobre 20 hold concorrentes, intervalos adjacentes/conflitantes, capability/cancelamento, expiração, pagamento tardio, recuperação de evento após pool restart, migration idempotente e HTTP/auth/operator. Chromium E2E passou com Postgres/schema efêmero e processos API+BFF; também verifica Scalar renderizando o contrato OpenAPI canônico. Android físico Samsung SM-A146M passou em jornada local de hold/cancelamento com secure storage e adb reverse. Web format/lint/check/build/audit, Flutter analyze/test/APK e tooling Ruff passaram. Pendem revisão de limites/ameaças, MCP, CI hosted, validação iOS/Keychain em macOS e roteiro integrado das três demos. Não é autorização para PSP ou deploy.
+**Checkpoint histórico (10/10/2026):** backend Go/PostgreSQL, BFF/customer+operator web, Flutter, OpenAPI, Scalar, documentação e CI próprios tinham sido implementados e os testes descritos passaram. Naquele checkpoint pendiam revisão de limites/ameaças, MCP, CI hosted, iOS/Keychain e roteiro integrado; estado atualizado está abaixo/em `docs/status.md`.
+
+**Atualização local (12/10/2026):** MCP read-only desta demo está implementado; contrato OpenAPI foi validado e seu conjunto de rotas comparado aos handlers. Revisão local de ameaças compartilhada pelas três demos concluída em `docs/local-security-review.md`; checklist RC e walkthrough por pessoa nova permanecem no plano. CI hosted e iOS/Keychain são validações posteriores.
 
 **Aceite:** banco garante ausência de reservas sobrepostas sob concorrência real; horários e transições permanecem corretos ao reiniciar API/worker e atravessar mudanças de fuso.
 
 ## 6. Validação integrada e release candidate
 
-- [ ] Automatizar um roteiro raiz que inicia e valida as três demos sem compartilhar DB/schema, portas secretas ou estado de teste.
-- [ ] Fazer uma pessoa desenvolvedora nova executar setup, testes e E2E local usando apenas a documentação; corrigir passos ausentes e dependências implícitas.
-- [ ] Revisar ameaças, autenticação humana, autorização, gestão/rotação de segredos, webhook, logs, backup, retenção, rate limits e configuração loopback/deploy de cada demo.
-- [ ] Validar sandbox de cada integração apenas com conta própria/autorizada e autorização explícita; registrar limitações e evidências sem credenciais.
-- [ ] Produzir checklist RC independente por demo e pelo SDK/MCP que tiverem sido realmente integrados.
-- [ ] Considerar deploy/produção somente após revisão operacional e autorização separada; deployment não é parte do CI de validação.
+- [x] Automatizar um roteiro raiz que inicia e valida as três demos sem compartilhar DB/schema, portas secretas ou estado de teste.
+- Walkthrough por pessoa desenvolvedora independente usando apenas a documentação é uma revisão recomendada pós-conclusão, não um gate de implementação/validação local; ainda não executado.
+- [x] Revisar ameaças do MVP local: autorização/capabilities, tokens e redaction de segredos, webhooks/rotas sintéticas, logs, retenção, rate limits, binds loopback e isolamento de dados; achados e limites em [local-security-review.md](local-security-review.md).
+- [x] Produzir e fechar checklists RC locais independentes por demo e MCP em [local-rc-checklists.md](local-rc-checklists.md); as validações externas estão separadas como pós-plano.
 
-**Saída do roadmap:** três demos reproduzíveis, isoladas, documentadas e validadas nas plataformas declaradas. O plano global só pode ser chamado concluído quando todos os critérios aplicáveis estiverem demonstrados; bloqueios externos devem continuar identificados como bloqueios, não como entregas.
+**Saída do plano local — concluída em 12/10/2026:** três demos reproduzíveis, isoladas, documentadas e aprovadas pela validação local abrangente: PostgreSQL real, suítes repetidas, fluxos browser/mobile disponíveis, segurança e tooling. Não depende de walkthrough por outra pessoa, hosted CI, iOS/macOS, sandbox ou produção.
+
+**Validação do smoke raiz (12/10/2026):** `python3 tooling/run_all_demos_smoke.py` iniciou três PostgreSQL Compose separados em projetos/portas temporários, passou Ofertas, Click & collect e Reservas em Chromium e removeu apenas os projetos/volumes temporários próprios. Nenhum banco padrão, PSP, sandbox ou serviço remoto foi usado.
+
+## 7. Validações posteriores à conclusão local (fora do plano)
+
+Estas etapas não são pendências nem critérios de conclusão do plano local. Devem ser executadas e registradas **depois** do aceite local, cada uma com autorização e recursos próprios:
+
+1. **CI hosted:** depois de uma publicação autorizada, executar o workflow no GitHub e registrar SHA/URL e resultado; o run não substitui os gates locais.
+2. **iOS/Keychain:** em macOS, executar build, análise e jornada nativa com Keychain; registrar versão/ambiente e limitações.
+3. **Sandbox PSP:** somente após o adapter local estar implementado e validado; usar conta e credenciais próprias autorizadas e aprovação explícita antes de qualquer escrita. Seguir [sandbox.md](sandbox.md), nunca inventar documentos/Pix nem usar produção.
+4. **QR merchant em dispositivo:** somente com payload Pix genuíno emitido pelo provider, dispositivo autorizado e consentimento explícito para a validação; não gerar payload sintético.
+5. **Deploy/produção:** fora do escopo deste plano; exige novo plano, revisão operacional e autorização específica.

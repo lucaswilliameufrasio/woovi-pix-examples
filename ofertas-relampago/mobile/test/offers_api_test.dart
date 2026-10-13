@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,9 +7,11 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ofertas_relampago_app/offers_api.dart';
 import 'package:ofertas_relampago_app/order_access.dart';
+import 'package:woovi_pix_flutter/woovi_pix_flutter.dart';
 
 class MemoryAccessStore implements OrderAccessStore {
   final values = <String, OrderAccess>{};
+  final checkoutKeys = <String, String>{};
   bool failWrite = false;
   bool failRead = false;
 
@@ -22,6 +25,22 @@ class MemoryAccessStore implements OrderAccessStore {
   Future<void> write(String origin, String id, OrderAccess access) async {
     if (failWrite) throw const FileSystemException('unavailable');
     values['$origin/$id'] = access;
+  }
+
+  @override
+  Future<String?> readMerchantCheckoutKey(String origin, String id) async {
+    if (failRead) throw const FileSystemException('unavailable');
+    return checkoutKeys['$origin/$id'];
+  }
+
+  @override
+  Future<void> writeMerchantCheckoutKey(
+    String origin,
+    String id,
+    String key,
+  ) async {
+    if (failWrite) throw const FileSystemException('unavailable');
+    checkoutKeys['$origin/$id'] = key;
   }
 }
 
@@ -108,6 +127,223 @@ void main() {
       ),
     );
   });
+
+  test('merchant checkout keeps a retry key across restart and rotates only after expiry', () async {
+    final store = MemoryAccessStore();
+    await store.write(
+      'http://127.0.0.1:8080',
+      'order-a',
+      OrderAccess(token, now.add(const Duration(minutes: 20))),
+    );
+    final idempotencyKeys = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path == '/v1/customer/orders/order-a') {
+        expect(request.method, 'GET');
+        expect(request.headers['authorization'], 'Bearer $token');
+        return http.Response(jsonEncode(orderBody()), 200);
+      }
+      expect(request.url.path, '/v1/customer/orders/order-a/pix-checkout');
+      expect(request.method, 'POST');
+      expect(request.body, isEmpty);
+      expect(request.headers['authorization'], 'Bearer $token');
+      idempotencyKeys.add(request.headers['idempotency-key']!);
+      return http.Response(
+        jsonEncode({
+          'checkout_id': 'checkout-expired-1',
+          'order_id': 'order-a',
+          'amount_cents': 2500,
+          'status': 'expired',
+          'charge_status': 'EXPIRED',
+          'expires_at': now.add(const Duration(minutes: 1)).toIso8601String(),
+          'currency': 'BRL',
+          'access_token': 'b' * 64,
+          'token_expires_at': now
+              .add(const Duration(minutes: 10))
+              .toIso8601String(),
+        }),
+        201,
+      );
+    });
+    final first = OffersApi(
+      baseUrl: 'http://127.0.0.1:8080',
+      client: client,
+      accessStore: store,
+      now: () => now,
+      merchantCheckoutEnabled: true,
+    );
+    final expiredSession = await first.createMerchantCheckout('order-a');
+    expect(expiredSession.status, CheckoutStatus.expired);
+    expect(expiredSession.pixCopyPaste, isNull);
+    final retry = OffersApi(
+      baseUrl: 'http://127.0.0.1:8080',
+      client: client,
+      accessStore: store,
+      now: () => now,
+      merchantCheckoutEnabled: true,
+    );
+    await retry.createMerchantCheckout('order-a');
+    expect(idempotencyKeys[1], idempotencyKeys[0]);
+    await retry.createMerchantCheckout(
+      'order-a',
+      expiredCheckoutId: expiredSession.id,
+    );
+    expect(idempotencyKeys[2], isNot(idempotencyKeys[1]));
+    final afterRotation = OffersApi(
+      baseUrl: 'http://127.0.0.1:8080',
+      client: client,
+      accessStore: store,
+      now: () => now,
+      merchantCheckoutEnabled: true,
+    );
+    await afterRotation.createMerchantCheckout('order-a');
+    expect(idempotencyKeys[3], idempotencyKeys[2]);
+  });
+
+  test(
+    'failed secure checkout-key persistence sends no charge request',
+    () async {
+      final store = MemoryAccessStore();
+      await store.write(
+        'http://127.0.0.1:8080',
+        'order-a',
+        OrderAccess(token, now.add(const Duration(minutes: 20))),
+      );
+      store.failWrite = true;
+      var checkoutPosts = 0;
+      final api = OffersApi(
+        baseUrl: 'http://127.0.0.1:8080',
+        client: MockClient((request) async {
+          if (request.method == 'POST') checkoutPosts++;
+          return http.Response(jsonEncode(orderBody()), 200);
+        }),
+        accessStore: store,
+        now: () => now,
+        merchantCheckoutEnabled: true,
+      );
+      await expectLater(
+        api.createMerchantCheckout('order-a'),
+        throwsA(
+          isA<OffersApiException>().having(
+            (error) => error.errorCode,
+            'errorCode',
+            'CHECKOUT_KEY_UNAVAILABLE',
+          ),
+        ),
+      );
+      expect(checkoutPosts, 0);
+    },
+  );
+
+  test(
+    'merchant timeout retries the same persisted key after client restart',
+    () async {
+      final store = MemoryAccessStore();
+      await store.write(
+        'http://127.0.0.1:8080',
+        'order-a',
+        OrderAccess(token, now.add(const Duration(minutes: 20))),
+      );
+      final idempotencyKeys = <String>[];
+      var timeout = true;
+      final client = MockClient((request) async {
+        if (request.url.path == '/v1/customer/orders/order-a') {
+          return http.Response(jsonEncode(orderBody()), 200);
+        }
+        idempotencyKeys.add(request.headers['idempotency-key']!);
+        if (timeout) throw TimeoutException('fixture timeout');
+        return http.Response(
+          jsonEncode({
+            'checkout_id': 'checkout-after-timeout',
+            'order_id': 'order-a',
+            'amount_cents': 2500,
+            'status': 'expired',
+            'charge_status': 'EXPIRED',
+            'expires_at': now.add(const Duration(minutes: 1)).toIso8601String(),
+            'currency': 'BRL',
+            'access_token': 'b' * 64,
+            'token_expires_at': now
+                .add(const Duration(minutes: 10))
+                .toIso8601String(),
+          }),
+          201,
+        );
+      });
+      final first = OffersApi(
+        baseUrl: 'http://127.0.0.1:8080',
+        client: client,
+        accessStore: store,
+        now: () => now,
+        merchantCheckoutEnabled: true,
+      );
+      await expectLater(
+        first.createMerchantCheckout('order-a'),
+        throwsA(
+          isA<OffersApiException>().having(
+            (error) => error.errorCode,
+            'errorCode',
+            'CHECKOUT_RESULT_UNKNOWN',
+          ),
+        ),
+      );
+      timeout = false;
+      final restarted = OffersApi(
+        baseUrl: 'http://127.0.0.1:8080',
+        client: client,
+        accessStore: store,
+        now: () => now,
+        merchantCheckoutEnabled: true,
+      );
+      final result = await restarted.createMerchantCheckout('order-a');
+      expect(result.status, CheckoutStatus.expired);
+      expect(idempotencyKeys, hasLength(2));
+      expect(idempotencyKeys[1], idempotencyKeys[0]);
+    },
+  );
+
+  test(
+    'merchant API rejects pending SDK session without provider-issued code',
+    () async {
+      final store = MemoryAccessStore();
+      await store.write(
+        'http://127.0.0.1:8080',
+        'order-a',
+        OrderAccess(token, now.add(const Duration(minutes: 20))),
+      );
+      final api = OffersApi(
+        baseUrl: 'http://127.0.0.1:8080',
+        accessStore: store,
+        now: () => now,
+        merchantCheckoutEnabled: true,
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/customer/orders/order-a') {
+            return http.Response(jsonEncode(orderBody()), 200);
+          }
+          return http.Response(
+            jsonEncode({
+              'checkout_id': 'checkout-without-payload',
+              'order_id': 'order-a',
+              'amount_cents': 2500,
+              'status': 'pending',
+              'charge_status': 'ACTIVE',
+              'expires_at': now
+                  .add(const Duration(minutes: 5))
+                  .toIso8601String(),
+              'currency': 'BRL',
+              'access_token': 'b' * 64,
+              'token_expires_at': now
+                  .add(const Duration(minutes: 10))
+                  .toIso8601String(),
+            }),
+            201,
+          );
+        }),
+      );
+      await expectLater(
+        api.createMerchantCheckout('order-a'),
+        throwsFormatException,
+      );
+    },
+  );
 
   test('failed secure write does not repeat reservation or invalidate in-memory access', () async {
     final store = MemoryAccessStore()..failWrite = true;

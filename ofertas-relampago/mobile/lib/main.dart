@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:woovi_pix_flutter/woovi_pix_flutter.dart';
 
 import 'offers_api.dart';
 
@@ -11,6 +12,36 @@ const _lime = Color(0xFFD7F36A);
 const _paper = Color(0xFFF5F4EA);
 const _ink = Color(0xFF17231C);
 const _muted = Color(0xFF66736A);
+
+sealed class _MerchantCheckoutFlow {
+  const _MerchantCheckoutFlow();
+}
+
+final class _MerchantCheckoutIdle extends _MerchantCheckoutFlow {
+  const _MerchantCheckoutIdle();
+}
+
+final class _MerchantCheckoutStarting extends _MerchantCheckoutFlow {
+  const _MerchantCheckoutStarting();
+}
+
+final class _MerchantCheckoutReady extends _MerchantCheckoutFlow {
+  const _MerchantCheckoutReady({
+    required this.session,
+    required this.controller,
+    required this.transport,
+  });
+
+  final CheckoutSession session;
+  final CheckoutController controller;
+  final HttpCheckoutTransport transport;
+}
+
+final class _MerchantCheckoutFailed extends _MerchantCheckoutFlow {
+  const _MerchantCheckoutFailed(this.message);
+
+  final String message;
+}
 
 void main() {
   runApp(const FlashOffersApp());
@@ -86,6 +117,7 @@ class _OffersHomeState extends State<OffersHome> with WidgetsBindingObserver {
   bool _orderAccessUnavailable = false;
   Future<void>? _historyLoad;
   DemoOrder? _order;
+  _MerchantCheckoutFlow _merchantCheckout = const _MerchantCheckoutIdle();
   String? _error;
   String? _orderError;
 
@@ -100,6 +132,7 @@ class _OffersHomeState extends State<OffersHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     _orderPollTimer?.cancel();
+    _disposeMerchantCheckout();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -138,8 +171,10 @@ class _OffersHomeState extends State<OffersHome> with WidgetsBindingObserver {
   }
 
   Future<void> _reserve(Offer offer) async {
+    _disposeMerchantCheckout();
     setState(() {
       _creatingOrder = true;
+      _merchantCheckout = const _MerchantCheckoutIdle();
       _error = null;
     });
     try {
@@ -181,6 +216,68 @@ class _OffersHomeState extends State<OffersHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _startMerchantCheckout(DemoOrder order) async {
+    if (_merchantCheckout is _MerchantCheckoutStarting ||
+        !widget.api.merchantCheckoutEnabled) {
+      return;
+    }
+    final currentFlow = _merchantCheckout;
+    final expiredCheckoutId = switch (currentFlow) {
+      _MerchantCheckoutReady(:final session, :final controller)
+          when controller.status == CheckoutStatus.expired =>
+        session.id,
+      _ => null,
+    };
+    _disposeMerchantCheckout();
+    setState(() {
+      _merchantCheckout = const _MerchantCheckoutStarting();
+      _orderError = null;
+    });
+    try {
+      final session = await widget.api.createMerchantCheckout(
+        order.id,
+        expiredCheckoutId: expiredCheckoutId,
+      );
+      final transport = widget.api.createCheckoutStatusTransport();
+      final controller = CheckoutController(
+        session: session,
+        transport: transport,
+      );
+      if (!mounted) {
+        controller.dispose();
+        transport.close();
+        return;
+      }
+      setState(() {
+        _merchantCheckout = _MerchantCheckoutReady(
+          session: session,
+          controller: controller,
+          transport: transport,
+        );
+      });
+    } on OffersApiException catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _merchantCheckout = _MerchantCheckoutFailed(error.message),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _merchantCheckout = const _MerchantCheckoutFailed(
+          'Não foi possível confirmar o checkout. Repetir usa a mesma referência; não reserve outro pedido.',
+        ),
+      );
+    }
+  }
+
+  void _disposeMerchantCheckout() {
+    final flow = _merchantCheckout;
+    if (flow case final _MerchantCheckoutReady ready) {
+      ready.controller.dispose();
+      ready.transport.close();
+    }
+  }
+
   Future<void> _refreshOrder() async {
     final currentOrder = _order;
     if (currentOrder == null || _refreshingOrder || _orderAccessUnavailable) {
@@ -193,8 +290,14 @@ class _OffersHomeState extends State<OffersHome> with WidgetsBindingObserver {
     try {
       final latest = await widget.api.getOrder(currentOrder.id);
       if (mounted) {
+        if (latest.state != 'pending_payment') {
+          _disposeMerchantCheckout();
+        }
         setState(() {
           _order = latest;
+          if (latest.state != 'pending_payment') {
+            _merchantCheckout = const _MerchantCheckoutIdle();
+          }
           _orderHistory = [
             latest,
             ..._orderHistory.where((item) => item.id != latest.id),
@@ -769,10 +872,64 @@ class _OffersHomeState extends State<OffersHome> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(height: 5),
-              const Text(
-                'Pagamento ainda não integrado. Atualizamos o estado enquanto aguarda.',
-                style: TextStyle(color: _muted, fontSize: 11, height: 1.35),
-              ),
+              if (!widget.api.merchantCheckoutEnabled)
+                const Text(
+                  'Pagamento ainda não integrado. Atualizamos o estado enquanto aguarda.',
+                  style: TextStyle(color: _muted, fontSize: 11, height: 1.35),
+                ),
+              if (widget.api.merchantCheckoutEnabled &&
+                  order.state == 'pending_payment') ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Checkout Pix merchant. Só aparece quando o backend local estiver configurado; nenhum Pix é gerado pelo app.',
+                  style: TextStyle(color: _muted, fontSize: 11, height: 1.35),
+                ),
+                switch (_merchantCheckout) {
+                  _MerchantCheckoutReady(:final controller) => Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: PixCheckoutView(
+                      controller: controller,
+                      onPaid: () => unawaited(_refreshOrder()),
+                    ),
+                  ),
+                  _MerchantCheckoutFailed(:final message) => Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      message,
+                      style: const TextStyle(
+                        color: Color(0xFF713D22),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                  _ => const SizedBox.shrink(),
+                },
+                const SizedBox(height: 4),
+                OutlinedButton.icon(
+                  onPressed: _merchantCheckout is _MerchantCheckoutStarting
+                      ? null
+                      : () => _startMerchantCheckout(order),
+                  icon: _merchantCheckout is _MerchantCheckoutStarting
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.qr_code_2_rounded, size: 16),
+                  label: Text(
+                    _merchantCheckout is _MerchantCheckoutStarting
+                        ? 'Consultando cobrança…'
+                        : _merchantCheckout is _MerchantCheckoutReady
+                        ? 'Atualizar checkout'
+                        : 'Continuar para o Pix',
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _forest,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ],
               if (_orderError case final error?) ...[
                 const SizedBox(height: 5),
                 Text(

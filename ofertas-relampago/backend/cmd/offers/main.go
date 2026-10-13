@@ -17,6 +17,7 @@ import (
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/httpapi"
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/simulator"
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/store"
+	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/woovi"
 )
 
 func main() {
@@ -41,8 +42,28 @@ func main() {
 		slog.Error("DEMO_OPERATOR_TOKEN must contain at least 32 characters; generate and configure a local secret")
 		os.Exit(1)
 	}
-	apiServer := &http.Server{Handler: (httpapi.API{Store: st}).Handler(), ReadHeaderTimeout: 5 * time.Second}
-	simServer := &http.Server{Handler: simulatorHandler(st), ReadHeaderTimeout: 5 * time.Second}
+	api := httpapi.API{Store: st}
+	appID := os.Getenv("WOOVI_APP_ID")
+	if appID != "" {
+		provider, err := woovi.NewClient(appID, os.Getenv("WOOVI_API_BASE_URL"), nil)
+		if err != nil {
+			slog.Error("Woovi charge client configuration is invalid")
+			os.Exit(1)
+		}
+		defer provider.CloseIdleConnections()
+		api.MerchantChargeProvider = provider
+	}
+	keysURL := os.Getenv("WOOVI_WEBHOOK_PUBLIC_KEYS_URL")
+	if appID != "" || keysURL != "" {
+		verifier, err := woovi.NewSignatureVerifier(nil, keysURL)
+		if err != nil {
+			slog.Error("Woovi webhook verifier configuration is invalid")
+			os.Exit(1)
+		}
+		api.WebhookVerifier = verifier
+	}
+	apiServer := localHTTPServer(api.Handler())
+	simServer := localHTTPServer(simulatorHandler(st))
 	apiAddr := env("API_ADDR", "127.0.0.1:8080")
 	if !loopbackAddress(apiAddr) {
 		slog.Error("API_ADDR must use a loopback IP literal")
@@ -89,6 +110,17 @@ func main() {
 	defer cancel()
 	_ = apiServer.Shutdown(shutdownCtx)
 	_ = simServer.Shutdown(shutdownCtx)
+}
+
+func localHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
+	}
 }
 
 func simulatorHandler(st *store.Store) http.Handler {

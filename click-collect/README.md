@@ -7,4 +7,4 @@ Demonstração independente de pedido e retirada em loja. API Go e banco Postgre
 - Pagamento e preparo/retirada são estados separados. Reserva concorrente não vende além do estoque; pagamento após expiração/cancelamento fica em exceção e não autoriza retirada.
 - API e apps permanecem em loopback/local; não exponha esses tokens ou o serviço à rede.
 
-Comece pelo [guia de execução local](../docs/click-collect-local.md) e consulte o [contrato da API](backend/README.md). O estado restante do projeto está em [`docs/roadmap.md`](../docs/roadmap.md); esta demo ainda não inclui integração PSP, autenticação humana de loja ou OpenAPI/MCP.
+Comece pelo [guia de execução local](../docs/click-collect-local.md), consulte o [contrato OpenAPI/API](backend/README.md) e veja as [tools MCP somente leitura](../demo-mcp/README.md). A demo não inclui integração PSP nem autenticação humana de loja.

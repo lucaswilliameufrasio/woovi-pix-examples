@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/store"
+	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/testdb"
 )
 
 const checkoutTestOperator = "isolated-local-checkout-operator-0123456789"
@@ -33,34 +32,10 @@ func newCheckoutFixture(t *testing.T) *checkoutFixture {
 	t.Helper()
 	t.Setenv("DEMO_MODE", "true")
 	t.Setenv("DEMO_OPERATOR_TOKEN", checkoutTestOperator)
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
-	}
+	dbURL := testdb.URL(t)
 	ctx := context.Background()
-	root, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := "checkout_test_" + testUnique(t)
-	if _, err := root.Exec(ctx, `CREATE SCHEMA `+schema); err != nil {
-		root.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := root.Exec(context.Background(), `DROP SCHEMA `+schema+` CASCADE`); err != nil {
-			t.Errorf("cleanup isolated checkout schema: %v", err)
-		}
-		root.Close()
-	})
-	u, err := url.Parse(dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	f := &checkoutFixture{dbURL: u.String()}
+	f := &checkoutFixture{dbURL: dbURL}
+	var err error
 	f.pool, err = pgxpool.New(ctx, f.dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -249,6 +224,46 @@ func TestLocalCheckoutAuthorizationAndAuthoritativeBinding(t *testing.T) {
 	f.requireResponse(t, http.MethodGet, lookup, replay.AccessToken, "", "", 200, "")
 	if g2 := decodeCheckoutGrant(t, f.requireResponse(t, http.MethodPost, path, checkoutTestOperator, key, "", 200, "")); g2.ID != g.ID {
 		t.Fatal("restart lost idempotency")
+	}
+}
+
+func TestOperatorCanReadCorrelatedLocalCheckoutWithoutCredentials(t *testing.T) {
+	f := newCheckoutFixture(t)
+	order := f.order(t)
+	path := "/v1/operator/orders/" + order.ID + "/checkout"
+
+	f.requireResponse(t, http.MethodGet, path, "", "", "", http.StatusUnauthorized, "OPERATOR_UNAUTHORIZED")
+	f.requireResponse(t, http.MethodGet, path, checkoutTestOperator, "", "", http.StatusNotFound, "CHECKOUT_NOT_FOUND")
+
+	key := "operator-checkout-read-" + testUnique(t)
+	created := f.requireResponse(t, http.MethodPost, path, checkoutTestOperator, key, "", http.StatusCreated, "")
+	grant := decodeCheckoutGrant(t, created)
+	if grant.OrderID != order.ID {
+		t.Fatal("created local checkout does not match the order")
+	}
+
+	response := f.requireResponse(t, http.MethodGet, path, checkoutTestOperator, "", "", http.StatusOK, "")
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(response.body, &result); err != nil {
+		t.Fatal(err)
+	}
+	var checkout store.LocalCheckout
+	if err := json.Unmarshal(response.body, &checkout); err != nil {
+		t.Fatal(err)
+	}
+	if checkout.OrderID != order.ID || checkout.ChargeID == "" || checkout.Status != "pending" || checkout.ChargeStatus != "pending" {
+		t.Fatalf("operator checkout correlation/status mismatch: order=%s status=%s charge_status=%s", checkout.OrderID, checkout.Status, checkout.ChargeStatus)
+	}
+	if string(result["mode"]) != `"local_simulation"` || string(result["currency"]) != `"BRL"` {
+		t.Fatal("operator checkout must identify the local-only simulation")
+	}
+	for _, forbidden := range []string{"access_token", "token_expires_at", "pix_copy_paste", "br_code", "pickup_token"} {
+		if _, exists := result[forbidden]; exists {
+			t.Fatalf("operator checkout response exposed forbidden field %q", forbidden)
+		}
+	}
+	if response.header.Get("Cache-Control") != "no-store" {
+		t.Fatal("operator checkout response must not be cached")
 	}
 }
 

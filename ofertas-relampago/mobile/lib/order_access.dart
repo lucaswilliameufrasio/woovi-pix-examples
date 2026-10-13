@@ -29,6 +29,12 @@ class OrderAccess {
 abstract interface class OrderAccessStore {
   Future<OrderAccess?> read(String origin, String orderId);
   Future<void> write(String origin, String orderId, OrderAccess access);
+  Future<String?> readMerchantCheckoutKey(String origin, String orderId);
+  Future<void> writeMerchantCheckoutKey(
+    String origin,
+    String orderId,
+    String key,
+  );
 }
 
 class SecureOrderAccessStore implements OrderAccessStore {
@@ -43,6 +49,9 @@ class SecureOrderAccessStore implements OrderAccessStore {
   static String key(String origin, String orderId) =>
       'offers.access.${Uri.encodeComponent(origin)}.${Uri.encodeComponent(orderId)}';
 
+  static String merchantCheckoutKey(String origin, String orderId) =>
+      'offers.checkout-key.${Uri.encodeComponent(origin)}.${Uri.encodeComponent(orderId)}';
+
   @override
   Future<OrderAccess?> read(String origin, String orderId) async {
     final value = await _storage.read(key: key(origin, orderId));
@@ -52,4 +61,15 @@ class SecureOrderAccessStore implements OrderAccessStore {
   @override
   Future<void> write(String origin, String orderId, OrderAccess access) =>
       _storage.write(key: key(origin, orderId), value: access.encode());
+
+  @override
+  Future<String?> readMerchantCheckoutKey(String origin, String orderId) =>
+      _storage.read(key: merchantCheckoutKey(origin, orderId));
+
+  @override
+  Future<void> writeMerchantCheckoutKey(
+    String origin,
+    String orderId,
+    String key,
+  ) => _storage.write(key: merchantCheckoutKey(origin, orderId), value: key);
 }

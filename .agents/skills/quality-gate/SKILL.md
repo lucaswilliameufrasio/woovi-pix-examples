@@ -13,6 +13,6 @@ Discover existing scripts and run the whole affected application, not only edite
 4. Build supported targets; explicitly report unavailable platforms.
 5. Run database suites 2–3 times and Go concurrency tests with `-race`.
 
-Use mise and FVM. For the offers backend, `-p=1` is currently required because packages share a global event queue; keep within-test concurrency enabled. Isolated databases/schemas remain necessary before claiming parallel suite stability.
+Use mise and FVM. PostgreSQL integration tests across all three Go demos now create isolated schemas per test; run the repeated race suites with Go's default package parallelism to verify isolation, while keeping within-test concurrency enabled. Do not reintroduce `-p=1` as a substitute for schema isolation.
 
 Report missing lint, E2E, adapters, platforms, or other gates as pending, not “all green.” Re-run fresh immediately before an authorized commit. Preserve unrelated user work; ask before consequential fixes outside scope.

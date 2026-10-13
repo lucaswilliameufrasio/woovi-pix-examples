@@ -8,22 +8,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/store"
+	"github.com/lucaseufrasio/woovi-pix-examples/ofertas-relampago/backend/internal/testdb"
 )
 
 func TestOrderRoutesAgainstPostgres(t *testing.T) {
 	t.Setenv("DEMO_MODE", "true")
 	operatorToken := "local-test-operator-token-0123456789abcdef"
 	t.Setenv("DEMO_OPERATOR_TOKEN", operatorToken)
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
-	}
+	dbURL := testdb.URL(t)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
